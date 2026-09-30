@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { PROFILE_NAME, TEAM_PROFILE_PACKAGE, TEAM_PROFILE_VERSION, dshBin, dshEnv, dshHome, profileDir } from './config.mjs';
+import { PROFILE_NAME, TEAM_PROFILE_PACKAGE, TEAM_PROFILE_VERSION, dshBin, dshEnv, dshHome, packageVersion, profileDir } from './config.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -39,8 +39,17 @@ export function writeProfileFiles() {
   return dir;
 }
 
+export function teamBundleVersion() {
+  return packageVersion(path.join(profileDir(), 'node_modules', ...TEAM_PROFILE_PACKAGE.split('/')));
+}
+
 export function teamBundleInstalled() {
-  return fs.existsSync(path.join(profileDir(), 'node_modules', ...TEAM_PROFILE_PACKAGE.split('/'), 'package.json'));
+  return teamBundleVersion() !== null;
+}
+
+/** Present and at the pinned version. */
+export function teamBundleCurrent() {
+  return teamBundleVersion() === TEAM_PROFILE_VERSION;
 }
 
 export async function runDsh(args, { timeout = 300_000 } = {}) {

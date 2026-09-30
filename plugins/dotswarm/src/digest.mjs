@@ -46,7 +46,11 @@ export function ledgerDigest(findings) {
 
 /** Paths from `git status --porcelain`, split into the risky ones to read first and the rest. */
 export function changedFiles(porcelain) {
-  const paths = porcelain.split('\n').filter(Boolean).map((line) => line.slice(3).replace(/^"|"$/g, '').split(' -> ').pop());
+  return classifyFiles(porcelain.split('\n').filter(Boolean).map((line) => line.slice(3).replace(/^"|"$/g, '').split(' -> ').pop()));
+}
+
+/** Changed paths split into the risky ones to read first and the rest. */
+export function classifyFiles(paths) {
   const risk = paths.filter((p) => !NOTES.test(p) && RISK_PATTERNS.some((re) => re.test(p)));
   return { count: paths.length, readFirst: risk.slice(0, FILE_CAP), other: paths.filter((p) => !risk.includes(p)).slice(0, FILE_CAP) };
 }

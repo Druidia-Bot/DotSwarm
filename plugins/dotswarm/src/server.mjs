@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The MCP server the coordinator (the model running the Codex session) talks to.
 // A small set of tools; everything below them is the DeepSeek Harness Agent Teams runtime.
-import { DEFAULTS, VERSION, deepseekKeySource, dshInstalled, keyFile } from './config.mjs';
+import { DEFAULTS, VERSION, deepseekKeySource, dshCurrent, dshInstalled, keyFile } from './config.mjs';
 import { serveStdio } from './mcp.mjs';
 import { runDoctor, runSetup } from './setup.mjs';
 import { installAgents } from './agents.mjs';
@@ -13,6 +13,11 @@ import { DOTBOT_LIMITS, connectDotbot } from './dotbot.mjs';
 let dotbotSkipReason = null;
 const dotbot = await connectDotbot({ onSkip: (reason) => { dotbotSkipReason = reason; } });
 const manager = new SwarmManager({ dotbot });
+
+// Which subagents exist depends on the host, known once it initializes. A Codex host gets the three
+// .toml agents copied into its home; a host that loads plugin agents itself already has the designer
+// and the writer from this plugin, and cannot generate images.
+let codexAgents = true;
 
 const TOOLS = [
   {
@@ -98,7 +103,7 @@ const TOOLS = [
   },
   {
     name: 'swarm_result',
-    description: 'The Lead\'s final report (Summary, Changes, Verification, Unresolved, Handoff), warnings and failures nobody answered (ledger.open), open questions, readFirst (changed files where defects are costly: gates, scripts, build config, schema, forms, auth), task counts, cost, and git diff stat. Also writes handoff.md, a one-page brief the next stage starts from in a fresh session. For a brief swarm, brief.text carries the finished brief inline; for a design or verify swarm, screenshots lists the final screenshots. At an approval gate, ownerQuestions holds every question for the owner, numbered and complete: show them to the user as one numbered list. Pass wait_ms to wait for the Lead to go idle first. Treat the report as claims to verify, not proof.',
+    description: 'The Lead\'s final report (Summary, Changes, Verification, Unresolved, Handoff), warnings and failures nobody answered (ledger.open), open questions, readFirst (changed files where defects are costly: gates, scripts, build config, schema, forms, auth), task counts, cost, and git diff stat. For a swarm in a worktree, git.patch is one patch of everything the team changed and git.apply is the command that applies it to your checkout; the team commits nothing, so the branch itself carries no work. Also writes handoff.md, a one-page brief the next stage starts from in a fresh session. For a brief swarm, brief.text carries the finished brief inline; for a design or verify swarm, screenshots lists the final screenshots. At an approval gate, ownerQuestions holds every question for the owner, numbered and complete: show them to the user as one numbered list. Pass wait_ms to wait for the Lead to go idle first. Treat the report as claims to verify, not proof.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -111,17 +116,20 @@ const TOOLS = [
   },
   {
     name: 'swarm_stop',
-    description: 'Stop a swarm and shut its runtime down. Work already written to the workspace stays.',
+    description: 'Stop a swarm and shut its runtime down. Call it when you are finished with a swarm: an idle team keeps its runtime open until then. Work already written to the workspace stays.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       required: ['swarm_id'],
-      properties: { swarm_id: { type: 'string' } },
+      properties: {
+        swarm_id: { type: 'string' },
+        remove_worktree: { type: 'boolean', description: 'Also delete the swarm\'s worktree and its swarm/<id> branch. Only after you applied git.patch from swarm_result or decided to discard the work: anything not applied is lost and the swarm can no longer be resumed.' },
+      },
     },
   },
   {
     name: 'swarm_resume',
-    description: 'Continue a swarm whose server process is gone (phase detached) or that already finished. Starts a fresh team on the same workspace or worktree, seeded with the previous task board, the complete findings ledger, and the previous Lead\'s last report. The old teammates cannot be reattached. Returns the new swarm_id.',
+    description: 'Continue a swarm whose server process is gone (phase detached) or that already finished (its idle runtime is stopped first). Starts a fresh team on the same workspace or worktree, seeded with the previous task board, the complete findings ledger, and the previous Lead\'s last report. The old teammates cannot be reattached. Returns the new swarm_id.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -142,12 +150,12 @@ const TOOLS = [
   },
   {
     name: 'swarm_doctor',
-    description: 'Check that DotSwarm can run: Node, pnpm, the pinned DeepSeek Harness, the swarm profile, and the DeepSeek API key. Returns the data directory and the key file path to tell the user about.',
+    description: 'Check that DotSwarm can run: Node, pnpm, the pinned DeepSeek Harness and whether the installed one is that version, the swarm profile, the subagents, and the DeepSeek API key. Also names the secret-looking environment variables withheld from the team. Returns the data directory and the key file path to tell the user about.',
     inputSchema: { type: 'object', additionalProperties: false, properties: {} },
   },
   {
     name: 'swarm_setup',
-    description: 'One-time setup: installs the pinned DeepSeek Harness and the Agent Teams bundle into the DotSwarm data directory and verifies the profile. Takes a few minutes and needs npm and pnpm on PATH. Safe to rerun. The DeepSeek API key is not handled here; the result names the file the user must put it in.',
+    description: 'Setup: installs the pinned DeepSeek Harness and the Agent Teams bundle into the DotSwarm data directory, replacing an older version a previous release left, and verifies the profile. Takes a few minutes and needs npm and pnpm on PATH. Safe to rerun. The DeepSeek API key is not handled here; the result names the file the user must put it in.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -214,10 +222,12 @@ async function call(name, args) {
   switch (name) {
     case 'swarm_start': {
       if (!dshInstalled()) throw new Error(setupHint('DeepSeek Harness is not installed.'));
+      if (!dshCurrent()) throw new Error(setupHint('The installed DeepSeek Harness is not the version this release of DotSwarm pins.'));
       if (!deepseekKeySource()) throw new Error(`No DEEPSEEK_API_KEY found in the environment or in ${keyFile()}. Ask the user to add it, then retry.`);
       const swarm = await manager.start(args);
       return {
         swarmId: swarm.id, phase: swarm.phase, workspace: swarm.workspace, branch: swarm.branch, mode: swarm.spec.mode, design: swarm.spec.design, model: swarm.spec.model,
+        ...(swarm.carried ? { carriedUncommitted: `${swarm.carried} uncommitted path(s) of your checkout were copied into the worktree, so the team builds on them` } : {}),
         ...skillsSummary(swarm),
         ...(swarm.spec.mode === 'brief' ? { brief: swarm.briefPath } : {}),
         hint: swarm.spec.mode === 'brief'
@@ -249,7 +259,7 @@ async function call(name, args) {
       return swarm.result();
     }
     case 'swarm_stop':
-      return manager.get(args.swarm_id).stop();
+      return manager.get(args.swarm_id).stop({ removeWorktree: Boolean(args.remove_worktree) });
     case 'swarm_resume': {
       if (!dshInstalled()) throw new Error(setupHint('DeepSeek Harness is not installed.'));
       const swarm = await manager.resume(args.swarm_id, { instruction: args.instruction, maxAgents: args.max_agents, mode: args.mode, design: args.design });
@@ -267,9 +277,9 @@ async function call(name, args) {
     case 'swarm_list':
       return manager.list();
     case 'swarm_doctor':
-      return { ...(await runDoctor()), dotbot: dotbot ? { connected: true, baseUrl: dotbot.baseUrl } : { connected: false, reason: dotbotSkipReason } };
+      return { ...(await runDoctor({ agents: codexAgents })), dotbot: dotbot ? { connected: true, baseUrl: dotbot.baseUrl } : { connected: false, reason: dotbotSkipReason } };
     case 'swarm_setup':
-      return runSetup({ reinstall: Boolean(args.reinstall) });
+      return runSetup({ reinstall: Boolean(args.reinstall), agents: codexAgents });
     default:
       throw new Error(`unknown tool ${name}`);
   }
@@ -285,18 +295,27 @@ async function shutdown() {
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 
-// The subagents are plain Codex agents: no key, no network, no harness. Install them on start so
-// every install has them, whether or not the DeepSeek side is ever set up. A file whose managed-by
-// marker the user removed is theirs and is left alone.
-try {
-  installAgents();
-} catch { /* a read-only or unusual Codex home must not stop the server */ }
+// The subagents are plain agents of the host: no key, no network, no harness. On a Codex host,
+// install them when it connects so every install has them, whether or not the DeepSeek side is ever
+// set up. A file whose managed-by marker the user removed is theirs and is left alone.
+function onInitialize(clientInfo) {
+  codexAgents = !/claude/i.test(String(clientInfo?.name ?? ''));
+  if (!codexAgents) return;
+  try {
+    installAgents();
+  } catch { /* a read-only or unusual Codex home must not stop the server */ }
+}
+
+const subagentNote = () => (codexAgents
+  ? 'The team cannot generate raster images: hand the image specification to the dotswarm-imager subagent. Taste work goes to dotswarm-designer, prose that has to persuade to dotswarm-writer; all three are installed for you and need no DeepSeek key.'
+  : 'The team cannot generate raster images and this host has no image subagent: give the user the image specification and ask them to supply the images. Taste work goes to the dotswarm-designer subagent, prose that has to persuade to dotswarm-writer; both come with this plugin and need no DeepSeek key.');
 
 serveStdio({
   name: 'dotswarm',
   version: VERSION,
   tools: TOOLS,
   call,
+  onInitialize,
   onClose: shutdown,
-  instructions: `DotSwarm runs DeepSeek Flash agent teams so your tokens go to judgment, not reading or routine work. Use mode brief to have the team read sources and return one brief, build for work a spec and a command fully determine, and verify to check finished work and fix mechanical defects. Write what users read or see and make the decisions yourself. Do not read what the swarm wrote: read the brief, openQuestions, ownerQuestions, and ledger.open. The team cannot generate raster images: hand the image specification to the dotswarm-imager subagent. Taste work goes to dotswarm-designer, prose that has to persuade to dotswarm-writer; all three are installed for you and need no DeepSeek key. Wait with swarm_status wait_ms 300000 to 600000; never poll. If a tool says setup is needed, call swarm_setup, then swarm_doctor.${dotbot ? ' DotBot skills are available: while planning, call swarm_find_skills with your work units and pass the useful matches to swarm_start as skills.' : ''}`,
+  instructions: () => `DotSwarm runs DeepSeek Flash agent teams so your tokens go to judgment, not reading or routine work. Use mode brief to have the team read sources and return one brief, build for work a spec and a command fully determine, and verify to check finished work and fix mechanical defects. Write what users read or see and make the decisions yourself. Do not read what the swarm wrote: read the brief, openQuestions, ownerQuestions, and ledger.open. ${subagentNote()} Wait with swarm_status wait_ms 300000 to 600000; never poll. Call swarm_stop when you are finished with a swarm. If a tool says setup is needed, call swarm_setup, then swarm_doctor.${dotbot ? ' DotBot skills are available: while planning, call swarm_find_skills with your work units and pass the useful matches to swarm_start as skills.' : ''}`,
 });

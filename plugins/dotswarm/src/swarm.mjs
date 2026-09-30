@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { BENIGN_TOOL_ERRORS, DEFAULTS, PROFILE_NAME, dshBin, dshEnv, findingsServerPath, swarmsDir, toPosix, tokenPrices, workDir } from './config.mjs';
-import { changedFiles, ledgerDigest, renderHandoff } from './digest.mjs';
+import { changedFiles, classifyFiles, ledgerDigest, referencedIds, renderHandoff } from './digest.mjs';
 import { parseSkillRequests } from './dotbot.mjs';
 import { DshClient } from './dsh-client.mjs';
 import { Findings } from './findings.mjs';
@@ -30,6 +30,40 @@ async function isGitRepo(cwd) {
   } catch {
     return false;
   }
+}
+
+/** NUL-separated output of a git listing command, as paths. */
+async function gitPaths(cwd, args) {
+  const { stdout } = await execFileAsync('git', args, { cwd, windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+  return stdout.split('\0').filter(Boolean);
+}
+
+// The snapshot commit in a swarm's own worktree must not depend on the user's identity, signing, or hooks.
+const SNAPSHOT_GIT = ['-c', 'user.name=DotSwarm', '-c', 'user.email=dotswarm@localhost', '-c', 'commit.gpgsign=false'];
+
+/**
+ * Copy what the checkout holds but has not committed (changed, deleted, and untracked files that
+ * are not ignored) into a fresh worktree, so a team sees the pattern the coordinator just wrote.
+ * @returns {Promise<number>} how many paths were carried over
+ */
+async function carryUncommitted(root, worktree) {
+  const paths = new Set([
+    ...(await gitPaths(root, ['diff', '--name-only', '-z', 'HEAD'])),
+    ...(await gitPaths(root, ['ls-files', '-z', '--others', '--exclude-standard'])),
+  ]);
+  let carried = 0;
+  for (const rel of paths) {
+    const from = path.join(root, rel);
+    const to = path.join(worktree, rel);
+    try {
+      const stat = fs.lstatSync(from, { throwIfNoEntry: false });
+      if (!stat) fs.rmSync(to, { force: true });
+      else if (stat.isFile()) { fs.mkdirSync(path.dirname(to), { recursive: true }); fs.copyFileSync(from, to); }
+      else continue; // a nested repository or a link: not ours to copy
+      carried += 1;
+    } catch { /* an unreadable file stays behind; the team works from HEAD for it */ }
+  }
+  return carried;
 }
 
 function isGitRepoSync(cwd) {
@@ -150,6 +184,8 @@ export class Swarm {
     this.client = null;
     this.workspace = spec.workspace;
     this.branch = null;
+    // How many uncommitted paths of the checkout were copied into this swarm's worktree.
+    this.carried = 0;
     this.launch = launch ?? defaultLaunch;
     this.#log = null;
     this.owner = null;
@@ -172,9 +208,16 @@ export class Swarm {
       // Lets another server process tell a swarm running here from one whose owner is gone.
       owner: { pid: process.pid, heartbeatAt: new Date().toISOString() },
     };
+    // Written beside the file and renamed over it: another server process reads state.json to tell a
+    // live swarm from a detached one, and must never see it half written.
+    const file = path.join(this.dir, 'state.json');
+    const tmp = `${file}.${process.pid}.tmp`;
     try {
-      fs.writeFileSync(path.join(this.dir, 'state.json'), JSON.stringify(state, null, 2));
-    } catch { /* best effort */ }
+      fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
+      fs.renameSync(tmp, file);
+    } catch {
+      try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ }
+    }
   }
 
   /**
@@ -243,8 +286,10 @@ export class Swarm {
         this.#write({ kind: 'exit', ...exit });
         clearInterval(this.#heartbeat);
         if (this.phase !== 'stopped') {
-          this.phase = this.phase === 'idle' ? 'stopped' : 'failed';
-          this.error ??= `runtime exited (code ${exit.code}) ${this.client.stderrTail.slice(-1500)}`;
+          // A runtime that goes away after the Lead finished is a stop, not a failure.
+          const finished = this.phase === 'idle';
+          this.phase = finished ? 'stopped' : 'failed';
+          if (!finished) this.error ??= `runtime exited (code ${exit.code}) ${this.client.stderrTail.slice(-1500)}`;
         }
         this.endedAt = new Date().toISOString();
         this.persist();
@@ -300,10 +345,47 @@ export class Swarm {
 
   async #createWorktree() {
     if (!(await isGitRepo(this.spec.workspace))) throw new Error('isolate requires the workspace to be a git repository');
+    const root = await git(this.spec.workspace, ['rev-parse', '--show-toplevel']);
+    const prefix = await git(this.spec.workspace, ['rev-parse', '--show-prefix']);
     const worktree = path.join(workDir(), 'worktrees', this.id);
     this.branch = `swarm/${this.id}`;
-    await git(this.spec.workspace, ['worktree', 'add', '-b', this.branch, worktree, 'HEAD']);
-    this.workspace = worktree;
+    await git(root, ['worktree', 'add', '-b', this.branch, worktree, 'HEAD']);
+    // A worktree starts from HEAD. Bring the checkout's uncommitted work along and commit it on the
+    // swarm branch, so the team builds on it and the team's own changes are everything after it.
+    this.carried = await carryUncommitted(root, worktree);
+    if (this.carried) {
+      await git(worktree, ['add', '-A']);
+      if (await git(worktree, ['status', '--porcelain'])) {
+        await git(worktree, [...SNAPSHOT_GIT, 'commit', '--no-verify', '-q', '-m', 'DotSwarm: uncommitted work in the checkout when the swarm started']);
+      }
+    }
+    this.spec.sourceRepo = root;
+    this.spec.worktree = worktree;
+    this.spec.baseCommit = await git(worktree, ['rev-parse', 'HEAD']);
+    // A workspace below the repository root stays below it in the worktree.
+    this.workspace = prefix ? path.join(worktree, prefix) : worktree;
+  }
+
+  /** The checkout an isolated swarm was cut from, and the root of its worktree. */
+  async #worktreePaths() {
+    const worktree = this.spec.worktree ?? await git(this.workspace, ['rev-parse', '--show-toplevel']);
+    const sourceRepo = this.spec.sourceRepo
+      ?? path.dirname(await git(worktree, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
+    return { worktree, sourceRepo };
+  }
+
+  /** Delete an isolated swarm's worktree and branch. Whatever was not applied to the checkout is lost. */
+  async #removeWorktree() {
+    if (!this.branch) return { worktree: 'this swarm has no worktree' };
+    if (!fs.existsSync(this.workspace)) return { worktree: 'already removed' };
+    try {
+      const { worktree, sourceRepo } = await this.#worktreePaths();
+      await git(sourceRepo, ['worktree', 'remove', '--force', worktree]);
+      await git(sourceRepo, ['branch', '-D', this.branch]).catch(() => {});
+      return { worktree: 'removed', branch: `${this.branch} deleted` };
+    } catch (error) {
+      return { worktree: `not removed: ${error.message.slice(0, 300)}` };
+    }
   }
 
   /**
@@ -409,10 +491,17 @@ export class Swarm {
     return { ...result, note: 'Task request queued as a steer and recorded in the ledger; the Lead creates the board task.' };
   }
 
-  /** Open items the Lead raised for the coordinator: questions, and anything scoped to coordinator. Owner questions are separate. */
+  /** Open items the Lead raised for the coordinator: unanswered questions, and anything else scoped to coordinator. Owner questions are separate. */
   openQuestions(limit = 10) {
-    return this.findings.readAll()
-      .filter((f) => !isOwnerScope(f.scope) && (f.type === 'question' || (f.scope === 'coordinator' && f.type !== 'steer')))
+    const all = this.findings.readAll();
+    // A question is closed once a later result, decision, or steer names its id.
+    const answered = new Set();
+    for (const f of all) {
+      if (f.type === 'result' || f.type === 'decision' || f.type === 'steer') for (const n of referencedIds(f.message)) answered.add(n);
+    }
+    return all
+      .filter((f) => !isOwnerScope(f.scope) && (f.type === 'question' || (f.scope === 'coordinator' && f.type !== 'steer' && f.type !== 'result')))
+      .filter((f) => !answered.has(Findings.idNumber(f.id)))
       .slice(-limit)
       .map((f) => ({ id: f.id, author: f.author, message: f.message.slice(0, 500) }));
   }
@@ -464,7 +553,7 @@ export class Swarm {
       error: this.problem,
       newFindings: sinceFinding ? this.findings.list({ since: sinceFinding, limit: 500 }).filter((f) => f.type !== 'steer') : [],
       openQuestionIds: this.openQuestions(50).map((q) => q.id),
-      toolErrorCount: this.state.errors.filter((e) => !BENIGN_TOOL_ERRORS.has(e.code)).length,
+      toolErrorCount: this.state.errorTotal(BENIGN_TOOL_ERRORS),
     };
   }
 
@@ -490,20 +579,21 @@ export class Swarm {
     });
   }
 
-  async stop() {
+  async stop({ removeWorktree = false } = {}) {
     if (this.phase === 'owned-elsewhere') throw new Error(this.#ownedElsewhereNote('stop it'));
+    const removed = async () => (removeWorktree ? this.#removeWorktree() : {});
     if (this.detached) {
       this.phase = 'stopped';
-      return { phase: this.phase, note: 'detached swarm marked stopped; its runtime was already gone' };
+      return { phase: this.phase, note: 'detached swarm marked stopped; its runtime was already gone', ...(await removed()) };
     }
-    if (this.phase === 'stopped' || this.phase === 'failed') return { phase: this.phase };
+    if (this.phase === 'stopped' || this.phase === 'failed') return { phase: this.phase, ...(await removed()) };
     this.phase = 'stopped';
     this.endedAt = new Date().toISOString();
     clearInterval(this.#heartbeat);
     this.persist();
     const exit = await this.client?.close();
     this.#log?.end();
-    return { phase: this.phase, exit };
+    return { phase: this.phase, exit, ...(await removed()) };
   }
 
   elapsedSeconds() {
@@ -624,6 +714,26 @@ export class Swarm {
     }
   }
 
+  /**
+   * What an isolated team changed since it started, as one patch the coordinator applies to its
+   * checkout. The team commits nothing, so the branch alone carries no work; staging everything
+   * in the swarm's own worktree lets the diff include new files.
+   */
+  async #worktreeChanges() {
+    const { worktree, sourceRepo } = await this.#worktreePaths();
+    const base = this.spec.baseCommit ?? 'HEAD';
+    await git(worktree, ['add', '-A']);
+    const files = classifyFiles(await gitPaths(worktree, ['diff', '--cached', '--name-only', '-z', base]));
+    const gitInfo = { changedFiles: files.count, diffStat: (await git(worktree, ['diff', '--cached', '--stat', base])).slice(-1500) };
+    if (files.count) {
+      const patch = path.join(this.dir, 'changes.patch');
+      await git(worktree, ['diff', '--cached', '--binary', `--output=${patch}`, base]);
+      gitInfo.patch = toPosix(patch);
+      gitInfo.apply = `git -C "${toPosix(sourceRepo)}" apply --whitespace=nowarn "${toPosix(patch)}"`;
+    }
+    return { files, gitInfo };
+  }
+
   async result() {
     const lead = this.state.lastLeadText();
     const report = parseReport(lead);
@@ -633,10 +743,13 @@ export class Swarm {
     const ownerQuestions = this.ownerQuestions();
     let files = null;
     let gitInfo;
-    if (await isGitRepo(this.workspace)) {
+    if (fs.existsSync(this.workspace) && await isGitRepo(this.workspace)) {
       try {
-        files = changedFiles(await git(this.workspace, ['status', '--porcelain', '--untracked-files=all']));
-        gitInfo = { changedFiles: files.count, diffStat: (await git(this.workspace, ['diff', '--stat'])).slice(-1500) };
+        if (this.branch) ({ files, gitInfo } = await this.#worktreeChanges());
+        else {
+          files = changedFiles(await git(this.workspace, ['status', '--porcelain', '--untracked-files=all']));
+          gitInfo = { changedFiles: files.count, diffStat: (await git(this.workspace, ['diff', '--stat'])).slice(-1500) };
+        }
       } catch (error) {
         gitInfo = { error: error.message };
       }
@@ -763,7 +876,10 @@ export class SwarmManager {
    */
   async resume(id, { instruction, maxAgents, mode, design } = {}) {
     const previous = this.get(id);
-    if (previous.alive) throw new Error(`swarm ${id} is still running; steer it instead of resuming`);
+    if (previous.alive && previous.phase !== 'idle') throw new Error(`swarm ${id} is still running; steer it instead of resuming`);
+    // A finished swarm in this same server still holds its idle runtime; end it so one team owns the workspace.
+    if (previous.alive) await previous.stop();
+    if (!fs.existsSync(previous.workspace)) throw new Error(`the workspace of swarm ${id} no longer exists (${previous.workspace}); start a new swarm instead`);
     if (previous.phase === 'owned-elsewhere') {
       throw new Error(`swarm ${id} is still running in another DotSwarm server process (pid ${previous.owner?.pid}); steer it from there instead of resuming`);
     }

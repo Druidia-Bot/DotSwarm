@@ -47,3 +47,13 @@ test('worker chatter is not a significant change but lead text is', () => {
   s.apply(ev(root, 'assistant/message', { message: { content: [{ type: 'text', text: 'report' }] } }));
   assert.equal(changes, 1);
 });
+
+test('tool errors are counted past the size of the recent list', () => {
+  const s = new SwarmState('root');
+  const fail = (code) => s.apply({ method: 'session.event', params: { sessionId: 'root', event: { type: 'tool/result', data: { error: { code, reason: 'r' } } } } });
+  for (let i = 0; i < 25; i += 1) fail('EPERM');
+  for (let i = 0; i < 5; i += 1) fail('FS_NOT_FOUND');
+  assert.equal(s.errors.length, 10, 'only the latest errors are kept for display');
+  assert.equal(s.errorTotal(), 30);
+  assert.equal(s.errorTotal(new Set(['FS_NOT_FOUND'])), 25);
+});

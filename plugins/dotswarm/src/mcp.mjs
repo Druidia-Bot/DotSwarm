@@ -12,10 +12,12 @@ const SUPPORTED_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
  * @param {Array<{name: string, description: string, inputSchema: object}>} options.tools
  * @param {(name: string, args: Record<string, unknown>) => Promise<unknown>} options.call
  *   Returns a string, a `{ content, isError? }` result, or any JSON value (pretty-printed as text).
- * @param {string} [options.instructions]
+ * @param {string | ((clientInfo: {name?: string, version?: string}) => string)} [options.instructions]
+ * @param {(clientInfo: {name?: string, version?: string}) => void} [options.onInitialize]
+ *   Called with the client's own description of itself before the reply is sent.
  * @param {() => void} [options.onClose]
  */
-export function serveStdio({ name, version, tools, call, instructions, onClose }) {
+export function serveStdio({ name, version, tools, call, instructions, onInitialize, onClose }) {
   const write = (frame) => process.stdout.write(JSON.stringify(frame) + '\n');
   const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 
@@ -40,11 +42,14 @@ export function serveStdio({ name, version, tools, call, instructions, onClose }
       switch (method) {
         case 'initialize': {
           const requested = typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
+          const clientInfo = params.clientInfo && typeof params.clientInfo === 'object' ? params.clientInfo : {};
+          onInitialize?.(clientInfo);
+          const text = typeof instructions === 'function' ? instructions(clientInfo) : instructions;
           reply({
             protocolVersion: SUPPORTED_PROTOCOLS.includes(requested) ? requested : SUPPORTED_PROTOCOLS[0],
             capabilities: { tools: {} },
             serverInfo: { name, version },
-            ...(instructions ? { instructions } : {}),
+            ...(text ? { instructions: text } : {}),
           });
           return;
         }
