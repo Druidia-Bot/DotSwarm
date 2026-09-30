@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { Findings } from '../src/findings.mjs';
@@ -45,4 +47,26 @@ test('findings MCP server serves record_finding and list_findings over stdio', a
   const none = await client.callTool({ name: 'list_findings', arguments: { since: 'F-001' } });
   assert.match(none.content[0].text, /No findings newer than F-001/);
   await client.close();
+});
+
+test('writers in separate processes never hand out the same id', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'findings-race-'));
+  const file = path.join(dir, 'f.jsonl');
+  const writer = path.join(dir, 'writer.mjs');
+  fs.writeFileSync(writer, `import { Findings } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'src', 'findings.mjs')).href)};
+const f = new Findings(${JSON.stringify(file)});
+for (let i = 0; i < 40; i += 1) f.append({ author: process.argv[2], type: 'discovery', scope: 's', message: 'm' + i });
+`);
+  await Promise.all(['a', 'b', 'c'].map((name) => new Promise((resolve, reject) => {
+    spawn(process.execPath, [writer, name], { stdio: 'inherit' }).on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`writer ${name} exited ${code}`))));
+  })));
+  const rows = new Findings(file).readAll();
+  assert.equal(rows.length, 120);
+  assert.equal(new Set(rows.map((r) => r.id)).size, 120);
+  assert.ok(!fs.existsSync(`${file}.lock`), 'the lock is released');
+
+  // A torn line does not make the next id repeat an earlier one.
+  fs.appendFileSync(file, '{"id":"F-12');
+  fs.appendFileSync(file, '\n');
+  assert.equal(new Findings(file).append({ author: 'a', type: 'result', scope: 's', message: 'after a torn line' }).id, 'F-121');
 });

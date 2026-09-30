@@ -37,6 +37,8 @@ export class SwarmState extends EventEmitter {
     this.userMessageIds = new Set(); // prompts actually claimed by a Lead turn
     this.subagentsFinished = [];
     this.errors = [];
+    // Every tool error by code. `errors` keeps only the latest few, so bursts are counted here.
+    this.errorCounts = new Map();
     this.eventCount = 0;
     this.lastEventAt = null;
     this.lastRootTurnEnd = null;
@@ -152,6 +154,7 @@ export class SwarmState extends EventEmitter {
       case 'tool/result':
         if (data.error) {
           this.errors.push({ session: s.name ?? sessionId, code: data.error.code, reason: data.error.reason ?? data.error.name });
+          this.errorCounts.set(data.error.code, (this.errorCounts.get(data.error.code) ?? 0) + 1);
           if (this.errors.length > KEEP_ERRORS) this.errors.shift();
           return true;
         }
@@ -166,6 +169,13 @@ export class SwarmState extends EventEmitter {
       default:
         return SIGNIFICANT.has(event.type);
     }
+  }
+
+  /** How many tool errors the run has had in total, leaving out the codes in `ignore`. */
+  errorTotal(ignore = new Set()) {
+    let total = 0;
+    for (const [code, count] of this.errorCounts) if (!ignore.has(code)) total += count;
+    return total;
   }
 
   lastLeadText() {

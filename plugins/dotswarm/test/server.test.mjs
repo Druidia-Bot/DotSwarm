@@ -73,3 +73,43 @@ test('with a DotBot client and key the coordinator gets skill search and a skill
     await client.close();
   }
 });
+
+test('a host that loads plugin agents itself gets no Codex agents and is told which subagents it has', async () => {
+  const codexHome = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-server-host-')), 'codex');
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(ROOT, 'server.mjs')],
+    env: {
+      ...process.env,
+      DOTSWARM_HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-server-host-data-')),
+      CODEX_HOME: codexHome,
+      DOTSWARM_DOTBOT_CLIENT: '',
+      DOTBOT_API_KEY: '',
+    },
+  });
+  const client = new Client({ name: 'claude-code', version: '0' });
+  await client.connect(transport);
+  try {
+    assert.match(client.getInstructions(), /this host has no image subagent/);
+    assert.doesNotMatch(client.getInstructions(), /all three are installed/);
+    const report = JSON.parse((await client.callTool({ name: 'swarm_doctor', arguments: {} })).content[0].text);
+    assert.ok(!report.checks.some((c) => /Codex subagents/.test(c.label)));
+    assert.ok(report.checks.some((c) => c.label === 'secrets withheld from the team' && c.ok));
+    assert.ok(!fs.existsSync(codexHome), 'nothing is written to a Codex home this host does not use');
+  } finally {
+    await client.close();
+  }
+  // The same designer and writer ship as plugin agents for such a host.
+  for (const name of ['dotswarm-designer', 'dotswarm-writer']) {
+    const text = fs.readFileSync(path.join(ROOT, 'agents', `${name}.md`), 'utf8');
+    assert.ok(text.replace(/\r\n/g, '\n').startsWith(`---\nname: ${name}\ndescription: "`), 'front matter names the agent and quotes its description');
+    assert.match(text, /^model: [a-z]+$/m);
+  }
+});
+
+test('the skill front matter is valid YAML for every host', () => {
+  const text = fs.readFileSync(path.join(ROOT, 'skills', 'swarm', 'SKILL.md'), 'utf8');
+  const description = /^description: (.*)$/m.exec(text)[1].trim();
+  // An unquoted value containing ": " is a YAML error, and a host then drops the whole front matter.
+  assert.ok(description.startsWith('"') && description.endsWith('"') && !description.slice(1, -1).includes('"'));
+});

@@ -83,6 +83,32 @@ export function dshInstalled() {
   return fs.existsSync(dshBin());
 }
 
+/** Version of an installed package, or null when it is absent or unreadable. */
+export function packageVersion(dir) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** The harness version actually installed. A DOTSWARM_DSH_BIN override is the user's own and has none. */
+export function installedDshVersion() {
+  if (process.env.DOTSWARM_DSH_BIN) return null;
+  return packageVersion(path.join(harnessDir(), 'node_modules', ...DSH_PACKAGE.split('/')));
+}
+
+/** Whether the harness is present and is the pinned version (an override is taken as is). */
+export function dshCurrent() {
+  if (!dshInstalled()) return false;
+  return Boolean(process.env.DOTSWARM_DSH_BIN) || installedDshVersion() === DSH_VERSION;
+}
+
+/** npm lockfile for the pinned harness, shipped with the plugin so its whole dependency tree is pinned. */
+export function harnessLockFile() {
+  return path.join(ROOT, 'harness-lock.json');
+}
+
 export function findingsServerPath() {
   return path.join(ROOT, 'src', 'findings-server.mjs');
 }
@@ -106,10 +132,26 @@ export function deepseekKeySource() {
   return null;
 }
 
-/** Environment handed to every dsh subprocess. Telemetry off, home pinned. */
+const SECRET_NAME = /(^|_)(API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIALS?)(_|$)/i;
+
+/**
+ * Names of environment variables that look like secrets and are therefore not handed to the
+ * team: it runs with full access by default and reads untrusted material. DEEPSEEK_API_KEY always
+ * passes; DOTSWARM_ENV_ALLOW names others a build needs (comma-separated), or * for everything.
+ */
+export function withheldEnvNames(env = process.env) {
+  const allow = String(env.DOTSWARM_ENV_ALLOW ?? '').split(',').map((name) => name.trim().toUpperCase()).filter(Boolean);
+  if (allow.includes('*')) return [];
+  const allowed = new Set(['DEEPSEEK_API_KEY', ...allow]);
+  return Object.keys(env).filter((name) => SECRET_NAME.test(name) && !allowed.has(name.toUpperCase())).sort();
+}
+
+/** Environment handed to every dsh subprocess. Telemetry off, home pinned, other secrets withheld. */
 export function dshEnv(extra = {}) {
+  const env = { ...process.env };
+  for (const name of withheldEnvNames(env)) delete env[name];
   return {
-    ...process.env,
+    ...env,
     DSH_HOME: dshHome(),
     DSH_TELEMETRY_MODE: 'DISABLED',
     DSH_TELEMETRY_DISABLED: '1',
