@@ -9,7 +9,7 @@ import { changedFiles, classifyFiles, ledgerDigest, referencedIds, renderHandoff
 import { parseSkillRequests } from './dotbot.mjs';
 import { DshClient } from './dsh-client.mjs';
 import { Findings } from './findings.mjs';
-import { buildLeadPrompt, buildSteerPrompt, parseReport } from './prompt.mjs';
+import { buildLeadPrompt, buildReattachPrompt, buildSteerPrompt, parseReport } from './prompt.mjs';
 import { SwarmState } from './swarm-state.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -147,6 +147,20 @@ const BRIEF_INLINE_SLACK = 1.2;
 const OWNER_QUESTION_CAP = 3000;
 const isOwnerScope = (scope) => /^owner(\/|$)/i.test(String(scope ?? ''));
 const SCREEN_LIST_CAP = 40;
+// How long the runtime may stay quiet without session/wait answering before the swarm counts as idle anyway.
+const QUIET_GRACE_MS = 45_000;
+const METHOD_NOT_FOUND = -32601;
+
+/** One question a team member asked through the runtime, as a ledger entry the coordinator can answer. */
+function questionText(q) {
+  const options = (q.options ?? []).map((o) => (o.description ? `${o.label} (${o.description})` : o.label));
+  return [
+    `${q.header ? `${q.header}: ` : ''}${q.question}`,
+    ...(q.detail ? [String(q.detail).slice(0, 2500)] : []),
+    ...(options.length ? [`Options (${q.multiSelect ? 'choose any' : 'choose one'}): ${options.join(' | ')}`] : []),
+    'The member who asked is stopped until you answer with swarm_answer.',
+  ].join('\n').slice(0, 3900);
+}
 
 /**
  * Why the coordinator should wake now, or null to keep holding. Routine progress
@@ -166,14 +180,20 @@ export function attentionReason({ phase, error, newFindings, openQuestionIds, kn
 }
 
 export class Swarm {
-  constructor(spec, { launch, dotbot } = {}) {
+  constructor(spec, { launch, dotbot, previous } = {}) {
     this.id = spec.swarmId;
+    // The swarm this one continues, when its Lead session is to be reopened.
+    this.previous = previous ?? null;
+    // 'reattached' (the old Lead session was reopened) or 'seeded' (a new Lead started from the old record).
+    this.resumed = null;
+    // Questions and approvals a team member is blocked on: finding id -> entry.
+    this.waiting = new Map();
     // Optional DotBot connection (see dotbot.mjs); null means skills are never loaded.
     this.dotbot = dotbot ?? null;
     this.skills = null;
     this.spec = spec;
     this.dir = path.join(swarmsDir(), this.id);
-    this.rootSessionId = `swarm-${this.id}`;
+    this.rootSessionId = spec.resume?.sessionId ?? `swarm-${this.id}`;
     this.state = new SwarmState(this.rootSessionId);
     this.findings = new Findings(path.join(this.dir, 'findings.jsonl'));
     this.phase = 'created';
@@ -193,6 +213,10 @@ export class Swarm {
 
   #log;
   #heartbeat = null;
+  // session/wait for the latest prompt has answered, so the runtime itself says the work is finished.
+  #settled = true;
+  #waitGeneration = 0;
+  #quietTimer = null;
 
   #write(record) {
     this.#log?.write(JSON.stringify({ time: new Date().toISOString(), ...record }) + '\n');
@@ -204,6 +228,7 @@ export class Swarm {
     const state = {
       id: this.id, phase: this.phase, workspace: this.workspace, branch: this.branch, rootSessionId: this.rootSessionId,
       startedAt: this.startedAt, endedAt: this.endedAt, prompts: this.prompts, resumedFrom: this.spec.resume?.fromSwarmId ?? null,
+      ...(this.resumed ? { resumed: this.resumed } : {}),
       error: this.error, savedAt: new Date().toISOString(),
       // Lets another server process tell a swarm running here from one whose owner is gone.
       owner: { pid: process.pid, heartbeatAt: new Date().toISOString() },
@@ -231,6 +256,11 @@ export class Swarm {
     const saved = readJson(path.join(dir, 'state.json'), {});
     const swarm = new Swarm({ ...spec, swarmId: id });
     swarm.detached = true;
+    // A resume that could not reopen the old session fell back to a session of its own.
+    if (saved.rootSessionId && saved.rootSessionId !== swarm.rootSessionId) {
+      swarm.rootSessionId = saved.rootSessionId;
+    }
+    swarm.resumed = saved.resumed ?? null;
     swarm.workspace = saved.workspace ?? spec.workspace;
     swarm.branch = saved.branch ?? spec.branch ?? null;
     swarm.startedAt = saved.startedAt ?? null;
@@ -280,11 +310,16 @@ export class Swarm {
       this.client.on('notification', (n) => {
         this.#write({ kind: 'notification', ...n });
         this.state.apply(n);
+        if (n.method === 'user-question.cancelled') this.#questionCancelled(n.params?.requestId);
       });
+      this.client.handle('user-question/ask', (params) => this.#ask(params));
+      this.client.handle('approval/request', (params) => this.#approval(params));
       this.client.on('stderr', (chunk) => this.#write({ kind: 'stderr', text: chunk }));
       this.client.on('exit', (exit) => {
         this.#write({ kind: 'exit', ...exit });
         clearInterval(this.#heartbeat);
+        clearTimeout(this.#quietTimer);
+        this.waiting.clear();
         if (this.phase !== 'stopped') {
           // A runtime that goes away after the Lead finished is a stop, not a failure.
           const finished = this.phase === 'idle';
@@ -305,12 +340,16 @@ export class Swarm {
       });
       const screensDir = path.join(this.dir, 'screens');
       if (this.spec.design) fs.mkdirSync(screensDir, { recursive: true });
-      const prompt = buildLeadPrompt({
-        ...this.spec, workspace: this.workspace, isolated: Boolean(this.branch), screensDir: toPosix(screensDir),
-        briefPath: toPosix(this.briefPath), notesDir: toPosix(path.join(this.dir, 'notes')),
-      });
+      const reattached = await this.#reattach();
+      const prompt = reattached
+        ? buildReattachPrompt({ ...this.spec.resume, maxAgents: this.spec.maxAgents, skills: this.spec.skills })
+        : buildLeadPrompt({
+          ...this.spec, workspace: this.workspace, isolated: Boolean(this.branch), screensDir: toPosix(screensDir),
+          briefPath: toPosix(this.briefPath), notesDir: toPosix(path.join(this.dir, 'notes')),
+        });
       fs.writeFileSync(path.join(this.dir, 'lead-prompt.md'), prompt);
-      await this.#prompt(prompt, 'objective');
+      this.previous = null;
+      await this.#prompt(prompt, reattached ? 'resume' : 'objective');
       this.phase = 'running';
       this.persist();
       this.#heartbeat = setInterval(() => this.persist(), OWNER_HEARTBEAT_MS);
@@ -328,11 +367,49 @@ export class Swarm {
     }
   }
 
+  /**
+   * Reopen the previous swarm's Lead session, so the Lead keeps its whole history and can still
+   * reach its teammates. Returns false, after switching to a session of our own, when there is no
+   * session to reopen or the runtime refuses it; the caller then seeds a new Lead instead.
+   */
+  async #reattach() {
+    const resume = this.spec.resume;
+    if (!resume) return false;
+    if (resume.sessionId) {
+      try {
+        await this.client.resume(resume.sessionId);
+        // The runtime does not replay history, so carry the board and the roster over ourselves.
+        for (const notification of this.previous?.state.carryOver() ?? []) {
+          this.#write({ kind: 'notification', carried: true, ...notification });
+          this.state.apply(notification);
+        }
+        this.resumed = { kind: 'reattached' };
+        return true;
+      } catch (error) {
+        if (this.client.exited) throw error;
+        this.resumed = { kind: 'seeded', why: `the previous Lead session could not be reopened (${String(error.message).slice(0, 300)})` };
+      }
+      const { sessionId: _gone, ...rest } = resume;
+      this.spec.resume = rest;
+      this.rootSessionId = `swarm-${this.id}`;
+      this.state = new SwarmState(this.rootSessionId);
+    }
+    this.resumed ??= { kind: 'seeded', why: resume.seedReason ?? 'a new Lead was asked for' };
+    return false;
+  }
+
+  /** Idle means the Lead has stopped and so has everyone it started; the Lead alone going quiet is not enough. */
   #refreshPhase() {
     if (this.phase === 'stopped' || this.phase === 'failed') return;
     const before = this.phase;
-    if (this.state.rootStatus === 'idle') this.phase = 'idle';
-    else if (this.state.rootStatus === 'running') this.phase = 'running';
+    clearTimeout(this.#quietTimer);
+    const quiet = this.state.rootStatus === 'idle' && !this.state.teammateRunning();
+    if (quiet && this.#settled) this.phase = 'idle';
+    else if (quiet) {
+      // The runtime normally confirms through session/wait at once; do not hang on it forever.
+      this.#quietTimer = setTimeout(() => { this.#settled = true; this.#refreshPhase(); this.state.emit('change'); }, QUIET_GRACE_MS);
+      this.#quietTimer.unref();
+    } else if (this.state.rootStatus === 'running' || this.state.teammateRunning()) this.phase = 'running';
     if (this.phase !== before) this.persist();
   }
 
@@ -340,7 +417,100 @@ export class Swarm {
     const messageId = await this.client.prompt(this.rootSessionId, text);
     this.prompts.push({ kind, messageId, time: new Date().toISOString(), text: text.slice(0, 500) });
     this.#write({ kind: 'prompt', promptKind: kind, messageId });
+    this.#awaitSettled();
     return messageId;
+  }
+
+  /** Ask the runtime to tell us when this prompt's work, teammates included, is over. */
+  #awaitSettled() {
+    const generation = ++this.#waitGeneration;
+    this.#settled = false;
+    const done = (error) => {
+      if (generation !== this.#waitGeneration || !this.alive) return;
+      // A runtime without session/wait leaves the decision to the events alone.
+      if (error && error.code !== METHOD_NOT_FOUND && !this.client.exited) this.#write({ kind: 'wait-error', text: String(error.message).slice(0, 500) });
+      this.#settled = true;
+      this.#refreshPhase();
+      this.state.emit('change');
+    };
+    this.client.wait(this.rootSessionId).then(() => done(null), done);
+  }
+
+  /**
+   * A team member called ask_user_question. Each question becomes a ledger entry the coordinator
+   * sees as an open question; the member stays stopped until every one is answered.
+   */
+  #ask({ requestId, sessionId, questions }) {
+    const items = (Array.isArray(questions) ? questions : []).map((q) => ({ question: q, answer: null }));
+    if (!items.length) return { cancelled: true };
+    const author = this.state.nameFor(sessionId);
+    return new Promise((resolve) => {
+      const batch = { kind: 'question', requestId, items, resolve };
+      for (const item of items) {
+        item.findingId = this.findings.append({ author, type: 'question', scope: 'coordinator', message: questionText(item.question) }).id;
+        this.waiting.set(item.findingId, { batch, item });
+      }
+      this.state.emit('change');
+    });
+  }
+
+  #questionCancelled(requestId) {
+    for (const [id, entry] of this.waiting) {
+      if (entry.batch.kind !== 'question' || entry.batch.requestId !== requestId) continue;
+      this.waiting.delete(id);
+      this.findings.append({ author: 'runtime', type: 'result', scope: 'coordinator', message: `${id} was withdrawn: the member stopped waiting for an answer.` });
+    }
+  }
+
+  /** A team member needs to step outside the sandbox. The coordinator decides, once, for this one operation. */
+  #approval({ sessionId, toolName, reason }) {
+    const author = this.state.nameFor(sessionId);
+    return new Promise((resolve) => {
+      const finding = this.findings.append({
+        author, type: 'question', scope: 'coordinator',
+        message: `Approval: ${author} asks to run ${toolName} outside the ${this.spec.permissionMode} sandbox.${reason ? ` Reason given: ${String(reason).slice(0, 1500)}` : ''}\nAnswer with swarm_answer and decision allow or reject; it covers this one operation. ${author} is stopped until you answer.`,
+      });
+      this.waiting.set(finding.id, { batch: { kind: 'approval', resolve } });
+      this.state.emit('change');
+    });
+  }
+
+  /**
+   * Answer an open question by its finding id. A question a member is stopped on is answered
+   * through the runtime, so the member continues at once; any other open question is answered
+   * with a steer to the Lead.
+   */
+  async answer(findingId, { text, selected, decision } = {}) {
+    if (this.phase === 'owned-elsewhere') throw new Error(this.#ownedElsewhereNote('answer it'));
+    const id = String(findingId ?? '').trim();
+    const reply = String(text ?? '').trim();
+    const entry = this.waiting.get(id);
+    if (!entry) {
+      if (!this.openQuestions(200).some((q) => q.id === id)) throw new Error(`${id || 'that id'} is not an open question of swarm ${this.id}; swarm_status lists openQuestions`);
+      const said = [decision, ...(Array.isArray(selected) ? selected : []), reply].filter(Boolean).join('; ');
+      if (!said) throw new Error('give text, selected, or decision');
+      const steer = await this.steer(`Answer to ${id}: ${said}`);
+      return { answered: id, via: 'steer', ...steer };
+    }
+    if (entry.batch.kind === 'approval') {
+      if (decision !== 'allow' && decision !== 'reject') throw new Error(`${id} is an approval request: pass decision allow or reject`);
+      this.waiting.delete(id);
+      this.findings.append({ author: 'coordinator', type: 'result', scope: 'coordinator', message: `${id}: ${decision === 'allow' ? 'allowed once' : 'rejected'}${reply ? `. ${reply}` : ''}` });
+      entry.batch.resolve({ outcome: decision === 'allow' ? 'allowed-once' : 'rejected' });
+      return { answered: id, via: 'runtime', outcome: decision === 'allow' ? 'allowed-once' : 'rejected' };
+    }
+    const options = (entry.item.question.options ?? []).map((o) => o.label);
+    const wanted = (Array.isArray(selected) ? selected : []).map((s) => String(s).trim()).filter(Boolean);
+    const labels = wanted.map((w) => options.find((o) => o.toLowerCase() === w.toLowerCase()));
+    if (labels.includes(undefined)) throw new Error(`selected must name options of ${id}: ${options.join(' | ') || '(it has none; answer with text)'}`);
+    if (!labels.length && !reply) throw new Error(options.length ? `answer ${id} with selected (one of: ${options.join(' | ')}) or with text` : `answer ${id} with text`);
+    if (labels.length > 1 && !entry.item.question.multiSelect) throw new Error(`${id} takes one option`);
+    entry.item.answer = { id: entry.item.question.id, selected: labels, ...(reply ? { custom: reply } : {}) };
+    this.waiting.delete(id);
+    this.findings.append({ author: 'coordinator', type: 'result', scope: 'coordinator', message: `Answer to ${id}: ${[...labels, reply].filter(Boolean).join('; ')}` });
+    const remaining = entry.batch.items.filter((i) => !i.answer).map((i) => i.findingId);
+    if (!remaining.length) entry.batch.resolve({ answers: entry.batch.items.map((i) => i.answer) });
+    return { answered: id, via: 'runtime', ...(remaining.length ? { stillWaitingOn: remaining, note: 'The member continues once these are answered too.' } : {}) };
   }
 
   async #createWorktree() {
@@ -503,7 +673,7 @@ export class Swarm {
       .filter((f) => !isOwnerScope(f.scope) && (f.type === 'question' || (f.scope === 'coordinator' && f.type !== 'steer' && f.type !== 'result')))
       .filter((f) => !answered.has(Findings.idNumber(f.id)))
       .slice(-limit)
-      .map((f) => ({ id: f.id, author: f.author, message: f.message.slice(0, 500) }));
+      .map((f) => ({ id: f.id, author: f.author, message: f.message.slice(0, 500), ...(this.waiting.has(f.id) ? { blocking: true } : {}) }));
   }
 
   /**
@@ -590,6 +760,7 @@ export class Swarm {
     this.phase = 'stopped';
     this.endedAt = new Date().toISOString();
     clearInterval(this.#heartbeat);
+    clearTimeout(this.#quietTimer);
     this.persist();
     const exit = await this.client?.close();
     this.#log?.end();
@@ -614,7 +785,7 @@ export class Swarm {
       ...(this.phase === 'detached' ? { detached: 'The server that ran this swarm is gone. Status is replayed from its log; use swarm_resume to continue the work.' } : {}),
       ...(this.spec.resume ? { resumedFrom: this.spec.resume.fromSwarmId } : {}),
       mode: this.spec.mode ?? 'build',
-      ...(this.spec.design ? { design: true, model: this.spec.model, screens: toPosix(path.join(this.dir, 'screens')) } : {}),
+      ...(this.spec.design ? { design: true, screens: toPosix(path.join(this.dir, 'screens')) } : {}),
       ...(this.problem ? { error: this.problem.slice(0, 1500) } : {}),
       elapsedSeconds: this.elapsedSeconds(),
       workspace: this.workspace,
@@ -622,7 +793,7 @@ export class Swarm {
       roster: s.roster(),
       ...(s.members.size > this.spec.maxAgents ? { teammatesOverBudget: { budget: this.spec.maxAgents, spawned: s.members.size } } : {}),
       tasks: { counts: s.taskCounts(), board: s.taskBoard() },
-      mail: { queued: s.mail.queued, delivered: s.mail.delivered },
+      messages: s.mail.queued,
       steers: this.steerDelivery(),
       permissionMode: this.spec.permissionMode,
       findings: {
@@ -834,8 +1005,7 @@ export class SwarmManager {
     const inPlace = mode === 'brief' || mode === 'verify';
     const isolate = input.isolate === undefined ? (!inPlace && isGitRepoSync(workspace)) : Boolean(input.isolate);
     const design = Boolean(input.design);
-    // A design swarm must see its screenshots; the default model is text-only.
-    const model = input.model ? String(input.model) : (design ? DEFAULTS.visionModel : DEFAULTS.model);
+    const model = input.model ? String(input.model) : DEFAULTS.model;
     // Skills only mean something when DotBot is connected; otherwise the argument is ignored.
     const skillRequests = this.dotbot ? parseSkillRequests(input.skills) : [];
     return {
@@ -869,10 +1039,11 @@ export class SwarmManager {
   }
 
   /**
-   * Continue an interrupted or finished swarm in a fresh runtime. The old team and
-   * board cannot be reattached (the SDK server only creates sessions), so the new
-   * Lead starts from the old board, the full ledger, and the old Lead's last message,
-   * on the same workspace or worktree.
+   * Continue an interrupted or finished swarm in a fresh runtime, on the same workspace or
+   * worktree. When the mode and the design flag are unchanged the old Lead session is reopened,
+   * so the Lead keeps its history, its board, and its teammates. Otherwise, or when the runtime
+   * cannot reopen it, a new Lead starts from the old board, the full ledger, and the old Lead's
+   * last message.
    */
   async resume(id, { instruction, maxAgents, mode, design } = {}) {
     const previous = this.get(id);
@@ -891,6 +1062,12 @@ export class SwarmManager {
       id: s.id, contentHash: s.contentHash, ...(s.unit ? { unit: s.unit } : {}), idempotencyKey: s.idempotencyKey,
       previous: { path: s.path, version: s.version, keyId: s.keyId },
     }));
+    const nextMode = DEFAULTS.modes.includes(mode) ? mode : (previous.spec.mode ?? 'build');
+    // The old Lead was briefed for one mode; a different job needs a Lead briefed for it.
+    const seedReason = nextMode !== (previous.spec.mode ?? 'build') ? 'the mode changed, so a new Lead was briefed for it'
+      : nextDesign !== Boolean(previous.spec.design) ? 'the design flag changed, so a new Lead was briefed for it'
+        : !previous.prompts.length ? 'the previous swarm never started its Lead'
+          : null;
     const spec = {
       ...previousSpec,
       ...(skillRequests.length ? { skillRequests } : {}),
@@ -899,12 +1076,16 @@ export class SwarmManager {
       workspace: previous.workspace,
       isolate: false,
       maxAgents: maxAgents ? Math.max(1, Math.min(Number(maxAgents), DEFAULTS.maxAgentsCap)) : previous.spec.maxAgents,
-      mode: DEFAULTS.modes.includes(mode) ? mode : (previous.spec.mode ?? 'build'),
+      mode: nextMode,
       design: nextDesign,
-      model: nextDesign && previous.spec.model === DEFAULTS.model ? DEFAULTS.visionModel : previous.spec.model,
-      resume: { ...previous.resumePacket(instruction), findingsFile: previous.findings.file },
+      // The model a release before 1.9.0 used for text-only swarms is an alias of the current one.
+      model: previous.spec.model === 'deepseek-v4-flash' ? DEFAULTS.model : previous.spec.model,
+      resume: {
+        ...previous.resumePacket(instruction), findingsFile: previous.findings.file,
+        ...(seedReason ? { seedReason } : { sessionId: previous.rootSessionId }),
+      },
     };
-    const swarm = new Swarm(spec, { launch: this.launch, dotbot: this.dotbot });
+    const swarm = new Swarm(spec, { launch: this.launch, dotbot: this.dotbot, previous });
     swarm.branch = previous.branch;
     this.swarms.set(swarm.id, swarm);
     await swarm.start();

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildLeadPrompt, buildResumeSection, buildSteerPrompt, parseReport, suggestedRoles } from '../src/prompt.mjs';
+import { buildLeadPrompt, buildReattachPrompt, buildResumeSection, buildSteerPrompt, parseReport, suggestedRoles } from '../src/prompt.mjs';
 
 test('design and refactor sections appear only when requested', () => {
   const base = { swarmId: 'sw-1', objective: 'Do X', maxAgents: 3, workspace: 'C:/ws' };
@@ -38,8 +38,11 @@ test('lead prompt explicitly requests Agent Teams and carries the protocol and r
     swarmId: 'sw-1', objective: 'Do X', plan: '1. a\n2. b', acceptanceCriteria: ['tests pass'],
     context: 'do not touch db', maxAgents: 3, workspace: 'C:/ws', isolated: true,
   });
-  assert.match(text, /Use Agent Teams/);
-  assert.match(text, /at most 3 teammates in total/);
+  assert.match(text, /Run this work as a team/);
+  assert.match(text, /at most 3 teammates in total with the subagent tool/);
+  for (const tool of ['team_task_create', 'team_task_update', 'send_message', 'list_agents', 'wait_agent', 'interrupt_agent', 'ask_user_question']) assert.ok(text.includes(tool), `names ${tool}`);
+  assert.doesNotMatch(text, /spawn_teammate|mailbox/, 'tools the harness no longer has are not named');
+  assert.match(text, /a task changing on the board does not wake you/);
   assert.match(text, /mcp__findings__record_finding/);
   assert.match(text, /## Handoff/);
   assert.match(text, /isolated git worktree/);
@@ -47,6 +50,16 @@ test('lead prompt explicitly requests Agent Teams and carries the protocol and r
   assert.match(text, /- tests pass/);
   assert.ok(!/\[Coordinator steer\]\n/.test(text));
   assert.ok(!/\bAstra\b/.test(text), 'the coordinator is not named');
+});
+
+test('a reopened Lead is told only what changed', () => {
+  const text = buildReattachPrompt({ fromSwarmId: 'sw-old', instruction: 'finish the tests', maxAgents: 4 });
+  assert.match(text, /^\[Coordinator steer\] RESUMING/);
+  assert.match(text, /send_message, which starts it again with its memory intact/);
+  assert.match(text, /budget is 4 teammates in total/);
+  assert.match(text, /finish the tests/);
+  assert.match(text, /FINAL REPORT/);
+  assert.doesNotMatch(buildReattachPrompt({ fromSwarmId: 'x', maxAgents: 1 }), /INSTRUCTION FOR THE RESUME/);
 });
 
 test('steer prompt is framed and report parsing splits headings', () => {
@@ -72,6 +85,7 @@ test('brief and verify swarms get their own rules and roster', () => {
   assert.match(brief, /at most 8000 words/);
   assert.match(brief, /\/d\/brief\.md/);
   assert.match(brief, /Quote verbatim/);
+  assert.match(brief, /web search, which costs nothing extra/);
   assert.doesNotMatch(brief, /QUALITY BAR/);
   assert.match(suggestedRoles(3, { mode: 'brief' })[1], /^brief-checker:/);
 

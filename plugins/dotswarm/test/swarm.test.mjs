@@ -30,7 +30,7 @@ test('start, observe, steer, result, stop against the fake runtime', async (t) =
   });
   assert.match(swarm.id, /^sw-/);
   assert.ok(fs.existsSync(path.join(swarm.dir, 'lead-prompt.md')));
-  assert.match(fs.readFileSync(path.join(swarm.dir, 'lead-prompt.md'), 'utf8'), /Use Agent Teams/);
+  assert.match(fs.readFileSync(path.join(swarm.dir, 'lead-prompt.md'), 'utf8'), /Run this work as a team/);
 
   const deadline = Date.now() + 5000;
   while (swarm.phase !== 'idle' && Date.now() < deadline) await swarm.waitForChange(500);
@@ -38,8 +38,9 @@ test('start, observe, steer, result, stop against the fake runtime', async (t) =
   assert.equal(status.phase, 'idle');
   assert.equal(status.reportReady, true);
   assert.deepEqual(status.tasks.counts, { pending: 0, in_progress: 0, completed: 1 });
-  assert.equal(status.roster.find((r) => r.name === 'worker').phase, 'active');
-  assert.equal(status.mail.delivered, 1);
+  assert.equal(status.roster.find((r) => r.name === 'worker').phase, 'finished', 'a teammate that ended its work is finished, and still reachable');
+  assert.equal(status.messages, 1);
+  assert.deepEqual(swarm.inspect('mail'), [{ id: 'c3', from: 'worker', to: 'lead', preview: 'finished task-1' }]);
   assert.equal(status.toolErrors[0].code, 'ENOENT');
   assert.equal(status.cost.swarmTokens.input, 600);
   assert.equal(status.cost.byMember.worker.input, 100);
@@ -73,7 +74,7 @@ test('start, observe, steer, result, stop against the fake runtime', async (t) =
 
   const member = swarm.inspect('member:worker');
   assert.equal(member.messages[0].text, 'worker done');
-  assert.deepEqual(member.recentTools, ['read']);
+  assert.deepEqual(member.recentTools, ['read', 'send_message']);
   assert.throws(() => swarm.inspect('member:nobody'), /unknown member/);
   assert.equal(swarm.inspect('events', 5).length, 5);
 
@@ -197,7 +198,10 @@ test('isolation defaults to a worktree for git repos, and swarms persist, detach
   assert.notEqual(resumed.id, first.id);
   assert.equal(resumed.spec.mode, 'refactor');
   assert.equal(resumed.spec.design, true);
-  assert.equal(resumed.spec.model, 'deepseek-flash', 'a design continuation of a default-model swarm switches to the vision model');
+  assert.equal(resumed.spec.model, 'deepseek-flash');
+  assert.equal(resumed.resumed.kind, 'seeded', 'a different mode needs a Lead briefed for it');
+  assert.match(resumed.resumed.why, /mode changed/);
+  assert.notEqual(resumed.rootSessionId, first.rootSessionId);
   assert.ok(fs.existsSync(path.join(resumed.dir, 'screens')));
   assert.equal(resumed.status().mode, 'refactor');
   assert.equal(resumed.status().design, true);
@@ -220,6 +224,114 @@ test('isolation defaults to a worktree for git repos, and swarms persist, detach
   await resumed.stop();
 });
 
+test('resume reopens the Lead session when the job is unchanged, and seeds a new Lead when it cannot', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const manager = new SwarmManager({ launch: fakeLaunch('normal') });
+  t.after(() => manager.shutdownAll());
+  const first = await manager.start({ objective: 'Build it', workspace, max_agents: 2 });
+  assert.equal(await first.waitForAttention(5000), 'idle');
+  assert.equal(first.resumed, null);
+
+  const again = await manager.resume(first.id, { instruction: 'now add tests', maxAgents: 3 });
+  assert.deepEqual(again.resumed, { kind: 'reattached' });
+  assert.equal(again.rootSessionId, first.rootSessionId, 'the same Lead session');
+  assert.equal(first.phase, 'stopped', 'the finished swarm gave up its runtime first');
+  const prompt = fs.readFileSync(path.join(again.dir, 'lead-prompt.md'), 'utf8');
+  assert.match(prompt, /^\[Coordinator steer\] RESUMING/);
+  assert.match(prompt, /now add tests/);
+  assert.match(prompt, /budget is 3 teammates/);
+  assert.doesNotMatch(prompt, /TEAM PROTOCOL/, 'a reopened Lead already has its brief');
+  // The runtime does not replay history; the board and the roster are carried over.
+  assert.deepEqual(again.status().tasks.counts, { pending: 0, in_progress: 0, completed: 1 });
+  assert.equal(again.status().roster.find((r) => r.name === 'worker').phase, 'finished');
+  assert.equal(again.findings.readAll().length, first.findings.readAll().length);
+  assert.equal(await again.waitForAttention(5000), 'idle');
+  assert.match((await again.result()).report.summary, /Steered and done/);
+  assert.deepEqual(again.inspect('prompts').map((p) => p.kind), ['resume']);
+  await again.stop();
+
+  // A later process replays the reopened swarm from its own log, board included, and can reopen it again.
+  const later = new SwarmManager({ launch: fakeLaunch('no-resume') });
+  t.after(() => later.shutdownAll());
+  const replayed = later.get(again.id);
+  assert.equal(replayed.rootSessionId, first.rootSessionId);
+  assert.deepEqual(replayed.status().tasks.counts, { pending: 0, in_progress: 0, completed: 1 });
+  // This runtime refuses the session: a new Lead starts from the record instead.
+  const seeded = await later.resume(again.id, { instruction: 'carry on' });
+  assert.equal(seeded.resumed.kind, 'seeded');
+  assert.match(seeded.resumed.why, /could not be reopened \(session\/resume failed: session ".*" not found\)/);
+  assert.equal(seeded.rootSessionId, `swarm-${seeded.id}`);
+  assert.match(fs.readFileSync(path.join(seeded.dir, 'lead-prompt.md'), 'utf8'), new RegExp(`RESUMING PREVIOUS SWARM ${again.id}`));
+  assert.equal(await seeded.waitForAttention(5000), 'idle');
+  await seeded.stop();
+  assert.equal(new SwarmManager({ launch: fakeLaunch('normal') }).get(seeded.id).rootSessionId, `swarm-${seeded.id}`, 'the fallback session is what a later process replays');
+});
+
+test('idle means the Lead and its teammates have all stopped', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const manager = new SwarmManager({ launch: fakeLaunch('slow-teammate') });
+  t.after(() => manager.shutdownAll());
+  const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1 });
+  const phases = [];
+  swarm.state.on('change', () => phases.push(`${swarm.phase}:${swarm.state.rootStatus}`));
+  assert.equal(await swarm.waitForAttention(5000), 'idle');
+  assert.ok(phases.includes('running:idle'), 'the Lead went quiet while its teammate worked, and the swarm stayed running');
+  assert.equal(swarm.status().reportReady, true);
+
+  // A runtime without session/wait decides from the events alone.
+  const old = new SwarmManager({ launch: fakeLaunch('no-wait') });
+  t.after(() => old.shutdownAll());
+  const plain = await old.start({ objective: 'x', workspace, max_agents: 1 });
+  assert.equal(await plain.waitForAttention(5000), 'idle');
+});
+
+test('a member\'s questions reach the coordinator and its answers go straight back', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const manager = new SwarmManager({ launch: fakeLaunch('ask') });
+  t.after(() => manager.shutdownAll());
+  const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1 });
+  assert.equal(await swarm.waitForAttention(5000), 'question');
+  const open = swarm.status().openQuestions;
+  assert.deepEqual(open.map((q) => [q.id, q.author, q.blocking]), [['F-001', 'worker', true], ['F-002', 'worker', true]]);
+  assert.match(open[0].message, /^Database: Which database\?\nOptions \(choose one\): Postgres \(managed\) \| SQLite\n.*swarm_answer/);
+  assert.equal(swarm.phase, 'running', 'the team is stopped on the question, not finished');
+
+  await assert.rejects(swarm.answer('F-001', { selected: ['Mongo'] }), /must name options of F-001: Postgres \| SQLite/);
+  await assert.rejects(swarm.answer('F-001', { selected: ['Postgres', 'SQLite'] }), /takes one option/);
+  await assert.rejects(swarm.answer('F-002', {}), /answer F-002 with text/);
+  await assert.rejects(swarm.answer('F-077', { text: 'x' }), /not an open question/);
+  const one = await swarm.answer('F-001', { selected: ['postgres'] });
+  assert.deepEqual(one.stillWaitingOn, ['F-002']);
+  assert.deepEqual(swarm.status().openQuestions.map((q) => q.id), ['F-002']);
+  const two = await swarm.answer('F-002', { text: 'Atlas' });
+  assert.deepEqual(two, { answered: 'F-002', via: 'runtime' });
+  assert.equal(await swarm.waitForAttention(5000), 'idle');
+  assert.equal((await swarm.result()).report.summary, 'Asked: {"answers":[{"id":"db","selected":["Postgres"]},{"id":"name","selected":[],"custom":"Atlas"}]}');
+  assert.deepEqual(swarm.status().openQuestions, []);
+
+  // A question recorded in the ledger is answered with a steer to the Lead.
+  const asked = swarm.findings.append({ author: 'lead', type: 'question', scope: 'coordinator', message: 'may I edit wrangler.jsonc?' });
+  const answered = await swarm.answer(asked.id, { text: 'yes' });
+  assert.equal(answered.via, 'steer');
+  assert.match(swarm.inspect('findings').at(-1).message, new RegExp(`^Answer to ${asked.id}: yes$`));
+  assert.deepEqual(swarm.openQuestions(), [], 'the steer names the question, which closes it');
+});
+
+test('a sandboxed member asks before stepping outside, and the coordinator decides', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const manager = new SwarmManager({ launch: fakeLaunch('approval') });
+  t.after(() => manager.shutdownAll());
+  const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1, permission_mode: 'workspace-write' });
+  assert.equal(await swarm.waitForAttention(5000), 'question');
+  const [request] = swarm.status().openQuestions;
+  assert.match(request.message, /^Approval: worker asks to run pwsh outside the workspace-write sandbox\. Reason given: npm install needs the network/);
+  assert.equal(request.blocking, true);
+  await assert.rejects(swarm.answer(request.id, { text: 'sure' }), /pass decision allow or reject/);
+  assert.equal((await swarm.answer(request.id, { decision: 'allow' })).outcome, 'allowed-once');
+  assert.equal(await swarm.waitForAttention(5000), 'idle');
+  assert.equal((await swarm.result()).report.summary, 'Approval: {"outcome":"allowed-once"}');
+});
+
 test('spec validation', () => {
   const manager = new SwarmManager();
   assert.throws(() => manager.normalizeSpec({ workspace: os.tmpdir() }), /objective is required/);
@@ -230,9 +342,9 @@ test('spec validation', () => {
   const plain = manager.normalizeSpec({ objective: 'x', workspace: os.tmpdir() });
   assert.equal(plain.design, false);
   assert.equal(plain.mode, 'build');
-  assert.equal(plain.model, 'deepseek-v4-flash');
+  assert.equal(plain.model, 'deepseek-flash');
   const design = manager.normalizeSpec({ objective: 'x', workspace: os.tmpdir(), design: true });
-  assert.equal(design.model, 'deepseek-flash', 'design swarms switch to the vision model');
+  assert.equal(design.model, 'deepseek-flash', 'the default model reads images, so design swarms keep it');
   assert.equal(manager.normalizeSpec({ objective: 'x', workspace: os.tmpdir(), design: true, model: 'deepseek-v4-pro' }).model, 'deepseek-v4-pro');
   assert.equal(manager.normalizeSpec({ objective: 'x', workspace: os.tmpdir(), mode: 'refactor' }).mode, 'refactor');
   assert.equal(manager.normalizeSpec({ objective: 'x', workspace: os.tmpdir(), mode: 'nonsense' }).mode, 'build');

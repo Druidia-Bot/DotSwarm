@@ -19,15 +19,14 @@ export const VERSION = (() => {
 
 export const PROFILE_NAME = 'swarm';
 export const DSH_PACKAGE = '@deepseek-ai/dsh';
-export const DSH_VERSION = '0.1.5-rc.2';
-export const TEAM_PROFILE_PACKAGE = '@deepseek-ai/dsh-experimental-agent-team-profile';
-export const TEAM_PROFILE_VERSION = '0.1.5-alpha.2';
+export const DSH_VERSION = '0.2.2-rc.5';
+// The harness refuses older Node; the runtime is started with the Node that runs this server.
+export const MIN_NODE = '24.9.0';
 
 export const DEFAULTS = Object.freeze({
   provider: 'deepseek-official',
-  model: 'deepseek-v4-flash',
-  // The only image-capable model the API currently lists; design swarms need read_image.
-  visionModel: 'deepseek-flash',
+  // Reads images natively, so design swarms need no separate model.
+  model: 'deepseek-flash',
   // build: implement a spec. brief: read sources and condense them for the coordinator.
   // verify: run every check and fix mechanical defects. refactor: resolve an audit list.
   modes: ['build', 'brief', 'verify', 'refactor'],
@@ -66,6 +65,21 @@ export function dshHome() {
 
 export function swarmsDir() {
   return path.join(dataDir(), 'swarms');
+}
+
+/** An empty agents home of our own: the team must not load the user's global instructions or skills. */
+export function agentsHome() {
+  return path.join(dshHome(), 'agents-home');
+}
+
+/** Whether the Node running this process can run the pinned harness. */
+export function nodeSupported(version = process.versions.node) {
+  const have = version.split('.').map(Number);
+  const need = MIN_NODE.split('.').map(Number);
+  for (let i = 0; i < 3; i += 1) {
+    if ((have[i] ?? 0) !== need[i]) return (have[i] ?? 0) > need[i];
+  }
+  return true;
 }
 
 export function profileDir() {
@@ -153,6 +167,7 @@ export function dshEnv(extra = {}) {
   return {
     ...env,
     DSH_HOME: dshHome(),
+    DSH_AGENTS_HOME: agentsHome(),
     DSH_TELEMETRY_MODE: 'DISABLED',
     DSH_TELEMETRY_DISABLED: '1',
     ...extra,

@@ -37,6 +37,35 @@ test('folds team events into roster, tasks, mail, tokens, and errors', () => {
   assert.ok(changes.length >= 6);
 });
 
+test('folds named subagents, task owners, and messages as harness 0.2.2 records them', () => {
+  const s = new SwarmState(root);
+  s.apply(ev(root, 'subagent/catalog', { childId: 'w1', name: 'worker', label: 'does work' }));
+  s.apply(ev('w1', 'subagent/descriptor', { label: 'does work', agentModel: 'deepseek-flash' }));
+  s.apply({ method: 'session.status', params: { sessionId: 'w1', status: 'running' } });
+  assert.equal(s.teammateRunning(), true);
+  s.apply(ev(root, 'team/task', { task: { id: 'task-1', revision: 2, subject: 'A', status: 'in_progress', ownerId: 'w1', ownerName: 'worker', blockedBy: [] } }));
+  s.apply(ev(root, 'team/task', { task: { id: 'task-2', revision: 2, subject: 'B', status: 'pending', ownerId: 'gone', ownerName: 'reviewer/checker', blockedBy: [] } }));
+  s.apply(ev('w1', 'tool/call', { callId: 'c1', name: 'send_message', arguments: '{"agent":"lead","message":"done"}' }));
+  s.apply({ method: 'session.status', params: { sessionId: 'w1', status: 'idle' } });
+  s.apply({ method: 'subagent.finished', params: { childSessionId: 'w1', status: 'ok', stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: 'bye' }] } });
+
+  assert.equal(s.teammateRunning(), false);
+  assert.deepEqual(s.roster()[1], { name: 'worker', role: 'teammate', phase: 'finished', status: 'idle', description: 'does work', toolCalls: 1 });
+  assert.deepEqual(s.taskBoard().map((t) => t.owner), ['worker', 'reviewer/checker'], 'the recorded owner name wins over a session id');
+  assert.deepEqual(s.mail.recent, [{ id: 'c1', from: 'worker', to: 'lead', preview: 'done' }]);
+  assert.equal(s.subagentsFinished[0].text, 'bye');
+  // Work sent to a finished teammate starts it again.
+  s.apply(ev('w1', 'turn/start', { turn: 2 }));
+  assert.equal(s.roster()[1].phase, 'active');
+
+  // What a successor needs after the session is reopened: the roster and the board, not the chatter.
+  const next = new SwarmState(root);
+  for (const n of s.carryOver()) next.apply(n);
+  assert.deepEqual(next.roster().map((r) => [r.name, r.phase]), [['lead', undefined], ['worker', 'finished']]);
+  assert.deepEqual(next.taskBoard(), s.taskBoard());
+  assert.deepEqual(next.tokens(), { input: 0, output: 0, cacheRead: 0 });
+});
+
 test('worker chatter is not a significant change but lead text is', () => {
   const s = new SwarmState(root);
   let changes = 0;

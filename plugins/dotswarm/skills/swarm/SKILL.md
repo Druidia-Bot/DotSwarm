@@ -97,7 +97,7 @@ Pass `objective`, `acceptance_criteria` with exact commands, `context`, the abso
 
 If `swarm_find_skills` is among your tools, DotBot skills are available. While you write the plan, call it once with all your work units as short task descriptions that name the tools involved, and pass the strong matches to `swarm_start` as `skills` with the work unit each one serves and its `content_hash`. Skip a match whose score is low or whose "not for" note fits your case. The team receives the skill folders and reads them; you do not need to. If the tool is absent, plan as usual.
 
-Brief and verify swarms work in your checkout. Build swarms work in a worktree on branch `swarm/<id>` in a git repository. The worktree starts from your checkout as it stands, uncommitted work included, so the first instance you just wrote is there for the team to follow. The team commits nothing, so there is nothing on the branch to merge: when the acceptance commands pass, run the command in `result.git.apply`, which applies `result.git.patch` (everything the team changed) to your checkout. If it reports a conflict, you changed the same files in the meantime; commit your side and rerun the command with `--3way`. Then call `swarm_stop` with `remove_worktree: true`. Pass `isolate: false` to have a build swarm write straight into your checkout; give it write scopes that do not overlap yours. The default `permission_mode` is `danger-full-access` because the workspace sandbox breaks native toolchains on Windows.
+Brief and verify swarms work in your checkout. Build swarms work in a worktree on branch `swarm/<id>` in a git repository. The worktree starts from your checkout as it stands, uncommitted work included, so the first instance you just wrote is there for the team to follow. The team commits nothing, so there is nothing on the branch to merge: when the acceptance commands pass, run the command in `result.git.apply`, which applies `result.git.patch` (everything the team changed) to your checkout. If it reports a conflict, you changed the same files in the meantime; commit your side and rerun the command with `--3way`. Then call `swarm_stop` with `remove_worktree: true`. Pass `isolate: false` to have a build swarm write straight into your checkout; give it write scopes that do not overlap yours. The default `permission_mode` is `danger-full-access` because the workspace sandbox breaks native toolchains on Windows. In `workspace-write` or `read-only` a member that needs to step outside the sandbox asks you, one operation at a time, and waits; each ask is one of your turns, so use those modes for work that should rarely need it.
 
 ## Who does what
 
@@ -128,9 +128,9 @@ When a stage stops at an approval gate, `swarm_result.ownerQuestions` holds ever
 Call `swarm_status` with `wait_ms` of 300000 to 600000 and `since_finding` set to the `latestId` from your previous call. It blocks until the swarm needs you and says why in `wake`: `plan`, `question`, `failure`, `warnings`, `tool-errors`, `idle`, `stopped`, `failed`, `detached`, `owned-elsewhere`, or `timeout`. Do not poll and do not sleep between calls. While you wait, do not write status messages to the user; say something only when a call returns with something to report.
 
 - `plan`: check the plan against your intent once. This is the cheapest point to correct drift.
-- `question`: answer with one `swarm_steer`.
+- `question`: answer with `swarm_answer` and the question's finding id. An open question marked `blocking` was asked through the runtime and the member who asked is stopped until you answer, so answer it first: `selected` when it lists options, `text` otherwise. One that begins "Approval:" in a sandboxed swarm takes `decision` `allow` or `reject` for that one operation. Any other open question goes to the Lead as a steer, which `swarm_answer` does for you.
 - `failure` or `warnings` that change the plan: one `swarm_steer` with the decision.
-- `idle`: call `swarm_result`.
+- `idle`: the Lead and every teammate have stopped. Call `swarm_result`.
 - `failed` with phase `idle`: the Lead's turn ended in a provider error, named in `error`. Fix the cause (a model or setting the provider rejects), then one `swarm_steer` retries; otherwise `swarm_stop`.
 - `teammatesOverBudget` in a status: the Lead spawned more teammates than `max_agents`. Steer it to finish with the teammates it has.
 - Two `timeout` wakes with no task movement: `swarm_inspect` `errors`, then steer or stop.
@@ -151,9 +151,9 @@ For a large codebase where your own audit produced a numbered list of problems, 
 
 ## If a swarm is detached
 
-After a Codex restart, `swarm_list` shows earlier swarms with phase `detached`. Their work on disk and their ledger survive. Call `swarm_resume` with the swarm id and an `instruction` saying what remains; do not start a fresh `swarm_start` for the same objective.
+After your session restarts, `swarm_list` shows earlier swarms with phase `detached`. Their work on disk and their ledger survive, and so does the Lead's session. Call `swarm_resume` with the swarm id and an `instruction` saying what remains; do not start a fresh `swarm_start` for the same objective. The Lead comes back with its history and its task board and starts its teammates again with their memory intact (`resumed.kind` is `reattached`). If you change `mode` or `design`, or the session cannot be reopened, a new Lead starts from the old board, the ledger, and the last report instead (`resumed.kind` is `seeded`, and `why` says which). Either way, whatever was mid-turn when the runtime stopped was not finished: say in the instruction what to re-verify.
 
-A swarm with phase `owned-elsewhere` is still running in another DotSwarm server process, such as a second Codex or Claude Code session. It cannot be steered, stopped, or resumed from here; leave it to the session that started it, and do not start another swarm in its workspace.
+A swarm with phase `owned-elsewhere` is still running in another DotSwarm server process, such as a second session of your host. It cannot be steered, stopped, or resumed from here; leave it to the session that started it, and do not start another swarm in its workspace.
 
 ## Setup and failures
 

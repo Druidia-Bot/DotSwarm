@@ -1,6 +1,10 @@
 #!/usr/bin/env node
-// A fake dsh SDK runtime speaking the documented protocol over stdio. Modes via
-// FAKE_DSH_MODE: normal | exit-early | hang-shutdown | reject-initialize | turn-error.
+// A fake dsh SDK runtime speaking the documented protocol over stdio, as harness 0.2.2 does:
+// teammates are named subagents, the board is team/task events, messages are send_message calls.
+// Modes via FAKE_DSH_MODE: normal | exit-early | hang-shutdown | reject-initialize | turn-error |
+// ask (a member asks two questions) | approval (a member asks to leave the sandbox) |
+// no-resume (session/resume is refused) | no-wait (session/wait is not implemented) |
+// slow-teammate (the Lead goes idle while its teammate is still working).
 import readline from 'node:readline';
 
 const mode = process.env.FAKE_DSH_MODE ?? 'normal';
@@ -16,8 +20,57 @@ if (mode === 'exit-early') {
 
 const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 let promptCount = 0;
+let capabilities = {};
+let approvalRequests = false;
+let resumed = false;
+// Work in flight, and the session/wait requests held until it is over.
+let busy = 0;
+const waiters = [];
+const settle = () => { if (busy === 0) for (const id of waiters.splice(0)) out({ jsonrpc: '2.0', id, result: {} }); };
+// Requests we sent to the client, by id.
+let nextRequest = 1000;
+const asked = new Map();
+const ask = (method, params) => new Promise((resolve) => {
+  const id = `srv-${nextRequest++}`;
+  asked.set(id, resolve);
+  out({ jsonrpc: '2.0', id, method, params });
+});
 
-function runTurn(sessionId, messageId, text) {
+const teammate = 'sess-worker-1';
+const report = (summary) => `## Summary\n${summary}\n## Changes\n- hello.txt: created\n## Verification\n- ls: ok\n## Unresolved\nNone\n## Handoff\nNothing.`;
+
+function teamWork(sessionId) {
+  const task = (revision, status, owner = {}) => event(sessionId, 'team/task', { version: 2, teamId: sessionId, task: { id: 'task-1', revision, subject: 'Explore', description: 'look', status, blockedBy: [], writeScopes: [], ...owner } });
+  const owned = { ownerId: teammate, ownerName: 'worker' };
+  event(sessionId, 'team/mode', { enabled: true });
+  task(1, 'pending');
+  event(sessionId, 'tool/call', { turn: 1, step: 1, callId: 'c1', name: 'subagent', arguments: '{"name":"worker","description":"does work","prompt":"go"}' });
+  event(sessionId, 'subagent/catalog', { version: 3, childId: teammate, childCreatedAt: Date.now(), mode: 'continuable', label: 'does work', name: 'worker' });
+  event(teammate, 'subagent/descriptor', { version: 3, mode: 'continuable', provider: 'spawn', label: 'does work', agentProvider: 'deepseek-official', agentModel: 'deepseek-flash' });
+  notify('subagent.started', { parentSessionId: sessionId, childSessionId: teammate });
+  notify('session.status', { sessionId: teammate, status: 'running' });
+  event(teammate, 'turn/start', { turn: 1 });
+  task(2, 'in_progress', owned);
+  event(teammate, 'tool/call', { turn: 1, step: 1, callId: 'c2', name: 'read', arguments: '{}' });
+  event(teammate, 'tool/result', { turn: 1, step: 1, message: { content: [{ type: 'tool-result', isError: true }] }, error: { name: 'FsError', code: 'ENOENT', reason: 'missing file' } });
+  event(teammate, 'assistant/message', { turn: 1, step: 2, message: { content: [{ type: 'text', text: 'worker done' }] }, stream: [], usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 300 } });
+  task(3, 'completed', owned);
+  event(teammate, 'tool/call', { turn: 1, step: 3, callId: 'c3', name: 'send_message', arguments: '{"agent":"lead","message":"finished task-1"}' });
+}
+
+function teammateDone(sessionId) {
+  event(teammate, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+  notify('session.status', { sessionId: teammate, status: 'idle' });
+  notify('subagent.finished', { provider: 'spawn', agentId: teammate, parentSessionId: sessionId, childSessionId: teammate, status: 'ok', stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: 'worker done' }] });
+}
+
+function leadReplies(sessionId, text) {
+  event(sessionId, 'assistant/message', { turn: promptCount, step: 3, message: { content: [{ type: 'text', text }] }, stream: [], usage: { inputTokens: 500, outputTokens: 80 } });
+  event(sessionId, 'turn/end', { turn: promptCount, reason: { kind: 'completed' } });
+  notify('session.status', { sessionId, status: 'idle' });
+}
+
+async function runTurn(sessionId, messageId, text) {
   event(sessionId, 'agent/inbox/spliced', { inserted: [{ id: messageId }] });
   notify('session.status', { sessionId, status: 'running' });
   event(sessionId, 'user/message', { id: messageId, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } });
@@ -29,39 +82,57 @@ function runTurn(sessionId, messageId, text) {
     notify('session.status', { sessionId, status: 'idle' });
     return;
   }
-  const teammate = 'sess-worker-1';
-  if (promptCount === 1) {
-    event(sessionId, 'team/task', { version: 2, teamId: sessionId, task: { id: 'task-1', revision: 1, subject: 'Explore', description: 'look', status: 'pending', blockedBy: [], writeScopes: [] } });
-    event(sessionId, 'team/member', { version: 2, teamId: sessionId, member: { id: teammate, name: 'worker', description: 'does work', provider: 'spawn', context: 'fresh', phase: 'provisioning' } });
-    notify('subagent.started', { parentSessionId: sessionId, childSessionId: teammate });
-    event(sessionId, 'team/member', { version: 2, teamId: sessionId, member: { id: teammate, name: 'worker', description: 'does work', provider: 'spawn', context: 'fresh', phase: 'active' } });
-    event(sessionId, 'team/task', { version: 2, teamId: sessionId, task: { id: 'task-1', revision: 2, subject: 'Explore', description: 'look', status: 'in_progress', ownerId: teammate, blockedBy: [], writeScopes: [] } });
-    event(sessionId, 'tool/call', { turn: 1, step: 1, callId: 'c1', name: 'spawn_teammate', arguments: '{}' });
-    event(teammate, 'tool/call', { turn: 1, step: 1, callId: 'c2', name: 'read', arguments: '{}' });
-    event(teammate, 'tool/result', { turn: 1, step: 1, message: { content: [{ type: 'tool-result', isError: true }] }, error: { name: 'FsError', code: 'ENOENT', reason: 'missing file' } });
-    event(teammate, 'assistant/message', { turn: 1, step: 2, message: { content: [{ type: 'text', text: 'worker done' }] }, stream: [], usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 300 } });
-    event(sessionId, 'team/message/queued', { version: 2, teamId: sessionId, message: { id: 'm1', senderId: teammate, senderName: 'worker', targetId: sessionId, content: [{ type: 'text', text: 'finished task-1' }] } });
-    event(sessionId, 'team/message/delivered', { version: 2, teamId: sessionId, messageId: 'm1', targetId: sessionId });
-    event(sessionId, 'team/task', { version: 2, teamId: sessionId, task: { id: 'task-1', revision: 3, subject: 'Explore', description: 'look', status: 'completed', ownerId: teammate, blockedBy: [], writeScopes: [] } });
-    notify('subagent.finished', { provider: 'spawn', agentId: teammate, parentSessionId: sessionId, childSessionId: teammate, status: 'ok', stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: 'worker done' }] });
+  let summary = 'All done.';
+  const first = promptCount === 1 && !resumed;
+  if (first) {
+    teamWork(sessionId);
+    if (mode === 'ask' && capabilities.userQuestions) {
+      const answer = await ask('user-question/ask', {
+        requestId: 'req-q1', sessionId: teammate,
+        questions: [
+          { id: 'db', header: 'Database', question: 'Which database?', options: [{ label: 'Postgres', description: 'managed' }, { label: 'SQLite' }] },
+          { id: 'name', question: 'What is the project called?' },
+        ],
+      });
+      summary = `Asked: ${JSON.stringify(answer)}`;
+    }
+    if (mode === 'approval' && approvalRequests) {
+      const decision = await ask('approval/request', { sessionId: teammate, toolName: 'pwsh', callId: 'c9', reason: 'npm install needs the network' });
+      summary = `Approval: ${JSON.stringify(decision)}`;
+    }
+    if (mode === 'slow-teammate') {
+      // The Lead ends its turn first; the teammate finishes a moment later.
+      busy += 1;
+      leadReplies(sessionId, 'Waiting for worker.');
+      await new Promise((r) => setTimeout(r, 400));
+      teammateDone(sessionId);
+      notify('session.status', { sessionId, status: 'running' });
+      leadReplies(sessionId, report(summary));
+      busy -= 1;
+      return;
+    }
+    teammateDone(sessionId);
   }
-  const reply = text.startsWith('[Coordinator steer]')
-    ? 'Steer applied.\n## Summary\nSteered and done.\n## Changes\n- none\n## Verification\n- none\n## Unresolved\nNone\n## Handoff\nReview.'
-    : '## Summary\nAll done.\n## Changes\n- hello.txt: created\n## Verification\n- ls: ok\n## Unresolved\nNone\n## Handoff\nNothing.';
-  event(sessionId, 'assistant/message', { turn: promptCount, step: 3, message: { content: [{ type: 'text', text: reply }] }, stream: [], usage: { inputTokens: 500, outputTokens: 80 } });
-  event(sessionId, 'turn/end', { turn: promptCount, reason: { kind: 'completed' } });
-  notify('session.status', { sessionId, status: 'idle' });
+  leadReplies(sessionId, text.startsWith('[Coordinator steer]') ? `Steer applied.\n${report('Steered and done.').replace('- hello.txt: created', '- none').replace('- ls: ok', '- none').replace('Nothing.', 'Review.')}` : report(summary));
 }
 
 lines.on('line', (line) => {
   if (!line.trim()) return;
   const frame = JSON.parse(line);
   const { id, method, params } = frame;
+  if (method === undefined && asked.has(id)) {
+    const resolve = asked.get(id);
+    asked.delete(id);
+    resolve(frame.error ? { error: frame.error } : frame.result);
+    return;
+  }
   if (method === 'initialize') {
     if (mode === 'reject-initialize') {
       out({ jsonrpc: '2.0', id, error: { code: -32603, message: `unknown model ${params.model}` } });
       return;
     }
+    capabilities = params.capabilities ?? {};
+    approvalRequests = params.approvalRequests === true;
     process.stderr.write(`fake dsh: initialized cwd=${params.cwd} model=${params.model}\n`);
     out({ jsonrpc: '2.0', id, result: { serverInfo: { name: 'deepseek-harness-sdk-runtime', version: '0.0.1' } } });
   } else if (method === 'session/prompt') {
@@ -69,7 +140,22 @@ lines.on('line', (line) => {
     const messageId = `msg-${promptCount}`;
     out({ jsonrpc: '2.0', id, result: { messageId } });
     const text = params.contentBlocks.map((b) => b.text ?? '').join('');
-    setTimeout(() => runTurn(params.sessionId, messageId, text), 20);
+    busy += 1;
+    setTimeout(() => runTurn(params.sessionId, messageId, text).finally(() => { busy -= 1; settle(); }), 20);
+  } else if (method === 'session/wait') {
+    if (mode === 'no-wait') {
+      out({ jsonrpc: '2.0', id, error: { code: -32601, message: 'method not found' } });
+      return;
+    }
+    waiters.push(id);
+    settle();
+  } else if (method === 'session/resume') {
+    if (mode === 'no-resume') {
+      out({ jsonrpc: '2.0', id, error: { code: -32603, message: `session "${params.sessionId}" not found` } });
+      return;
+    }
+    resumed = true;
+    out({ jsonrpc: '2.0', id, result: {} });
   } else if (method === 'shutdown') {
     if (mode === 'hang-shutdown') return; // never answer, never exit on EOF
     out({ jsonrpc: '2.0', id, result: {} });

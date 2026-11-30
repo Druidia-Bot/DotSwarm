@@ -4,22 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import {
-  DEFAULTS, DSH_PACKAGE, DSH_VERSION, TEAM_PROFILE_PACKAGE, TEAM_PROFILE_VERSION, dataDir, deepseekKeySource, dshBin, dshCurrent, dshHome,
-  dshInstalled, harnessDir, harnessLockFile, installedDshVersion, keyFile, profileDir, withheldEnvNames,
+  DEFAULTS, DSH_PACKAGE, DSH_VERSION, MIN_NODE, dataDir, deepseekKeySource, dshBin, dshCurrent, dshHome,
+  dshInstalled, harnessDir, harnessLockFile, installedDshVersion, keyFile, nodeSupported, profileDir, withheldEnvNames,
 } from './config.mjs';
 import { agentsStatus, codexHome, installAgents } from './agents.mjs';
-import { installTeamBundle, runDsh, teamBundleCurrent, teamBundleInstalled, teamBundleVersion, verifyProfile, writeProfileFiles } from './profile.mjs';
+import { profileCurrent, runDsh, verifyProfile, writeProfileFiles } from './profile.mjs';
 
 const execFileAsync = promisify(execFile);
-
-async function commandExists(name) {
-  try {
-    await execFileAsync(process.platform === 'win32' ? 'where' : 'which', [name], { windowsHide: true });
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 /** Whether the shipped lockfile is for the harness version this release pins. */
 export function harnessLockCurrent() {
@@ -64,8 +55,8 @@ export async function installHarness() {
 }
 
 /**
- * Idempotent setup: harness, profile, Agent Teams bundle, composition check.
- * A harness or bundle left by an older release is replaced when this release pins another version.
+ * Idempotent setup: harness, profile, composition check.
+ * A harness left by an older release is replaced when this release pins another version.
  * @param {object} [options]
  * @param {boolean} [options.agents] install the Codex subagents; false on a host that has its own
  * @returns {Promise<{ok: boolean, steps: Array<{label: string, ok: boolean, detail?: string}>, keyFile: string, dataDir: string}>}
@@ -81,6 +72,7 @@ export async function runSetup({ reinstall = false, agents: withAgents = true, l
         agents.map((a) => `${a.name} (${a.model}): ${a.state}`).join(', '));
     }
 
+    if (!nodeSupported()) throw new Error(`the DeepSeek Harness needs Node ${MIN_NODE} or newer; this server runs on Node ${process.versions.node}. Update Node, restart the session, and run setup again`);
     let locked = null;
     if (!dshCurrent() || (reinstall && !process.env.DOTSWARM_DSH_BIN)) {
       const had = installedDshVersion();
@@ -93,16 +85,10 @@ export async function runSetup({ reinstall = false, agents: withAgents = true, l
 
     fs.mkdirSync(dshHome(), { recursive: true });
     writeProfileFiles();
-    if (!teamBundleCurrent() || reinstall) {
-      if (!(await commandExists('pnpm'))) throw new Error('pnpm is required to install the Agent Teams bundle into the profile (npm install -g pnpm)');
-      log(`Installing ${TEAM_PROFILE_PACKAGE} into the swarm profile with pnpm ...`);
-      const result = await installTeamBundle();
-      if (!result.ok) throw new Error(`profile install failed: ${result.stderr.slice(-2000)}`);
-    }
-    step(`profile ${profileDir()} with ${TEAM_PROFILE_PACKAGE}@${TEAM_PROFILE_VERSION}`, teamBundleCurrent(), teamBundleCurrent() ? '' : `found ${teamBundleVersion() ?? 'nothing'}`);
+    step(`profile ${profileDir()}`, profileCurrent());
 
     const profile = await verifyProfile();
-    step('profile composes with sdk server + agent team rows', profile.ok, JSON.stringify(profile.rows));
+    step('profile composes with the sdk server and Agent Teams switched on', profile.ok, JSON.stringify(profile.rows));
     if (!profile.ok) throw new Error(`profile verification failed: ${profile.tail.slice(-2000)}`);
 
     const key = deepseekKeySource();
@@ -118,9 +104,7 @@ export async function runSetup({ reinstall = false, agents: withAgents = true, l
 export async function runDoctor({ agents: withAgents = true } = {}) {
   const checks = [];
   const check = (label, ok, detail = '') => checks.push({ label, ok, ...(detail ? { detail } : {}) });
-  const major = Number(process.versions.node.split('.')[0]);
-  check(`node ${process.versions.node}`, major >= 22, major >= 22 ? '' : 'needs 22+');
-  check('pnpm on PATH', await commandExists('pnpm'), 'needed once, to install the Agent Teams bundle');
+  check(`node ${process.versions.node}`, nodeSupported(), nodeSupported() ? '' : `the DeepSeek Harness needs ${MIN_NODE} or newer`);
   check(`dsh executable`, dshInstalled(), dshInstalled() ? dshBin() : 'run swarm_setup');
   if (dshInstalled()) {
     const v = await runDsh(['--version'], { timeout: 60_000 });
@@ -129,8 +113,7 @@ export async function runDoctor({ agents: withAgents = true } = {}) {
   if (dshInstalled() && !process.env.DOTSWARM_DSH_BIN) {
     check(`harness is the pinned ${DSH_VERSION}`, dshCurrent(), dshCurrent() ? '' : `found ${installedDshVersion() ?? 'an unreadable install'}; run swarm_setup`);
   }
-  check(`${TEAM_PROFILE_PACKAGE}@${TEAM_PROFILE_VERSION} in profile`, teamBundleCurrent(),
-    teamBundleCurrent() ? profileDir() : `${teamBundleInstalled() ? `found ${teamBundleVersion()}; ` : ''}run swarm_setup`);
+  check('swarm profile is the one this release writes', profileCurrent(), profileCurrent() ? profileDir() : 'run swarm_setup');
   if (withAgents) {
     const agents = agentsStatus();
     check('Codex subagents (designer, imager, writer)', agents.every((a) => a.state !== 'missing'),
@@ -143,15 +126,15 @@ export async function runDoctor({ agents: withAgents = true } = {}) {
 
   const key = deepseekKeySource();
   check('DEEPSEEK_API_KEY', Boolean(key), key ? `from ${key}` : `add DEEPSEEK_API_KEY=... to ${keyFile()}`);
-  if (dshInstalled() && teamBundleInstalled()) {
+  if (dshInstalled() && profileCurrent()) {
     const profile = await verifyProfile();
-    check('profile composes with sdk server + agent team rows', profile.ok, JSON.stringify(profile.rows));
+    check('profile composes with the sdk server and Agent Teams switched on', profile.ok, JSON.stringify(profile.rows));
   }
   return {
     ok: checks.every((c) => c.ok),
     checks,
     dataDir: dataDir(),
     keyFile: keyFile(),
-    defaults: { model: DEFAULTS.model, visionModel: DEFAULTS.visionModel, provider: DEFAULTS.provider },
+    defaults: { model: DEFAULTS.model, provider: DEFAULTS.provider },
   };
 }

@@ -1,55 +1,67 @@
 // Generate and verify the `swarm` dsh profile under our private DSH_HOME.
-// Layers: dsh-base + dsh-sdk-app (in-box) + the experimental Agent Teams bundle
-// (installed into the profile with pnpm through `dsh plugin`).
+// Layers: dsh-base + dsh-sdk-app, both shipped inside the harness. Agent Teams is part of
+// dsh-base; our patch turns Team mode on for every new Lead session.
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { PROFILE_NAME, TEAM_PROFILE_PACKAGE, TEAM_PROFILE_VERSION, dshBin, dshEnv, dshHome, packageVersion, profileDir } from './config.mjs';
+import { PROFILE_NAME, agentsHome, dshBin, dshEnv, dshHome, profileDir } from './config.mjs';
 
 const execFileAsync = promisify(execFile);
 
-export const BUNDLES = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app', TEAM_PROFILE_PACKAGE];
+export const BUNDLES = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app'];
 
-export const PROFILE_PATCH = `# DotSwarm profile layer. Privacy defaults: never contribute session logs
-# or plugin inventory to upstream requests. The per-swarm patch adds the findings server.
+export const PROFILE_PATCH = `# DotSwarm profile layer. The per-swarm patch adds the findings server.
+# Privacy defaults: never contribute session logs or plugin inventory to upstream requests.
 - id: session-log-deepseek
   config:
     enabled: false
 - id: plugin-package-inventory-deepseek
   config:
     enabled: false
+# Team mode (the shared task board) is off for new sessions upstream; a swarm always uses it.
+- id: agent-team
+  config:
+    defaultEnabled: true
+# The Lead may stop a teammate that is stuck.
+- id: tool-subagent-control
+  config:
+    interrupt: true
 `;
 
 export function profileManifest() {
   return {
     name: `dsh-profile-${PROFILE_NAME}`,
     private: true,
-    dependencies: { [TEAM_PROFILE_PACKAGE]: TEAM_PROFILE_VERSION },
     dsh: { profile: { bundles: BUNDLES, patchReload: 'startup' } },
   };
 }
 
-/** Write manifest and patch. Re-asserts the bundle order after any pnpm reconcile. */
+/**
+ * Write manifest and patch. Releases before 1.9.0 installed the experimental Agent Teams bundle
+ * into the profile with pnpm; what that left behind is removed so the profile is only our two files.
+ */
 export function writeProfileFiles() {
   const dir = profileDir();
   fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(agentsHome(), { recursive: true });
+  for (const leftover of ['node_modules', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']) {
+    try { fs.rmSync(path.join(dir, leftover), { recursive: true, force: true }); } catch { /* best effort */ }
+  }
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(profileManifest(), null, 2) + '\n');
   fs.writeFileSync(path.join(dir, 'cordis.patch.yml'), PROFILE_PATCH);
   return dir;
 }
 
-export function teamBundleVersion() {
-  return packageVersion(path.join(profileDir(), 'node_modules', ...TEAM_PROFILE_PACKAGE.split('/')));
-}
-
-export function teamBundleInstalled() {
-  return teamBundleVersion() !== null;
-}
-
-/** Present and at the pinned version. */
-export function teamBundleCurrent() {
-  return teamBundleVersion() === TEAM_PROFILE_VERSION;
+/** Whether the profile on disk is the one this release writes. */
+export function profileCurrent() {
+  try {
+    const dir = profileDir();
+    return fs.readFileSync(path.join(dir, 'cordis.patch.yml'), 'utf8') === PROFILE_PATCH
+      && fs.readFileSync(path.join(dir, 'package.json'), 'utf8') === JSON.stringify(profileManifest(), null, 2) + '\n';
+  } catch {
+    return false;
+  }
 }
 
 export async function runDsh(args, { timeout = 300_000 } = {}) {
@@ -65,24 +77,26 @@ export async function runDsh(args, { timeout = 300_000 } = {}) {
   }
 }
 
-/** Install the Agent Teams bundle into the profile with pnpm via `dsh plugin`. */
-export async function installTeamBundle() {
-  fs.mkdirSync(dshHome(), { recursive: true });
-  writeProfileFiles();
-  const result = await runDsh(['plugin', '--profile', PROFILE_NAME, 'install']);
-  writeProfileFiles(); // pnpm reconcile may rewrite the bundle list; restore the exact layer order
-  return result;
+/** One row of the composed tree, from its id line to the next row. */
+function row(text, id) {
+  const start = text.search(new RegExp(`^- id: ${id}\s*$`, 'm'));
+  if (start < 0) return null;
+  const next = text.slice(start + 1).search(/^- id: /m);
+  return next < 0 ? text.slice(start) : text.slice(start, start + 1 + next);
 }
 
 /** Compose the profile tree without booting it and check the rows we depend on. */
 export async function verifyProfile() {
   const result = await runDsh(['--profile', PROFILE_NAME, '--dump-config'], { timeout: 120_000 });
-  const text = result.stdout + '\n' + result.stderr;
+  const text = (result.stdout + '\n' + result.stderr).replace(/\r\n/g, '\n');
+  const live = (id) => { const r = row(text, id); return r !== null && !/^\s+disabled:\s*true/m.test(r); };
   const rows = {
     sdkServer: /sdk-jsonrpc-server/.test(text),
-    agentTeam: /id:\s*agent-team\b/.test(text),
-    teamTools: /tool-agent-team/.test(text),
-    subagentDisabled: /tool-subagent\b[\s\S]{0,80}disabled:\s*true/.test(text),
+    agentTeam: live('agent-team'),
+    teamModeOn: /defaultEnabled:\s*true/.test(row(text, 'agent-team') ?? ''),
+    teamTools: live('tool-agent-team'),
+    subagentTools: live('tool-subagent') && live('tool-subagent-control'),
+    sessionStorage: live('session-persistence-jsonl'),
   };
-  return { ok: result.ok && rows.sdkServer && rows.agentTeam && rows.teamTools, rows, tail: text.slice(-3000) };
+  return { ok: result.ok && Object.values(rows).every(Boolean), rows, tail: text.slice(-3000) };
 }

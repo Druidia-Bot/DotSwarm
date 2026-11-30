@@ -7,7 +7,7 @@ if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
   return
 }
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-  Write-Host 'Node.js 22 or newer is required to run DotSwarm. Install it from https://nodejs.org and rerun.' -ForegroundColor Yellow
+  Write-Host 'Node.js 24.9 or newer is required to run DotSwarm. Install it from https://nodejs.org and rerun.' -ForegroundColor Yellow
   return
 }
 
@@ -18,4 +18,4 @@ codex plugin add dotswarm@dotswarm
 if ($LASTEXITCODE -ne 0) { Write-Host 'Installing DotSwarm failed. Review the output above and rerun.' -ForegroundColor Yellow; return }
 
 Write-Host 'DotSwarm installed for Codex.' -ForegroundColor Green
-Write-Host 'Start a fresh Codex session and ask it to "check that DotSwarm is set up". The swarm_setup tool installs the DeepSeek Harness runtime into your local DotSwarm data directory (needs npm and pnpm on PATH), then put DEEPSEEK_API_KEY=... in the key file it names.'
+Write-Host 'Start a fresh Codex session and ask it to "check that DotSwarm is set up". The swarm_setup tool installs the DeepSeek Harness runtime into your local DotSwarm data directory (needs npm on PATH), then put DEEPSEEK_API_KEY=... in the key file it names.'

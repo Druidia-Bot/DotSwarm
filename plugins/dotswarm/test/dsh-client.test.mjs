@@ -15,16 +15,55 @@ test('initialize, prompt, receive notifications, shutdown cleanly', async () => 
   const notifications = [];
   client.on('notification', (n) => notifications.push(n));
   client.start();
-  const init = await client.initialize({ cwd: process.cwd(), provider: 'deepseek-official', model: 'deepseek-v4-flash' });
+  const init = await client.initialize({ cwd: process.cwd(), provider: 'deepseek-official', model: 'deepseek-flash' });
   assert.equal(init.serverInfo.name, 'deepseek-harness-sdk-runtime');
   const messageId = await client.prompt('s1', 'hello');
   assert.equal(messageId, 'msg-1');
-  await new Promise((r) => setTimeout(r, 200));
-  assert.ok(notifications.some((n) => n.method === 'session.status' && n.params.status === 'idle'));
+  // session/wait answers only once the session and its subagents have stopped, however long that takes.
+  assert.deepEqual(await client.wait('s1'), {});
+  assert.ok(notifications.some((n) => n.method === 'session.status' && n.params.sessionId === 's1' && n.params.status === 'idle'));
+  assert.ok(notifications.some((n) => n.method === 'subagent.finished'));
+  assert.deepEqual(await client.resume('s1'), {});
   assert.ok(notifications.some((n) => n.method === 'session.event' && n.params.event.type === 'agent/inbox/spliced'));
   const exit = await client.close();
   assert.equal(exit.code, 0);
   assert.match(client.stderrTail, /initialized cwd=/);
+});
+
+test('requests from the runtime go to their handler, and only declared ones are offered', async () => {
+  const client = make('ask');
+  client.handle('user-question/ask', async ({ questions }) => ({ answers: questions.map((q) => ({ id: q.id, selected: [], custom: 'because' })) }));
+  const texts = [];
+  client.on('notification', (n) => {
+    if (n.method === 'session.event' && n.params.sessionId === 's1' && n.params.event.type === 'assistant/message') texts.push(n.params.event.data.message.content[0].text);
+  });
+  client.start();
+  await client.initialize({ cwd: process.cwd(), provider: 'deepseek-official', model: 'deepseek-flash' });
+  await client.prompt('s1', 'hello');
+  await client.wait('s1');
+  assert.match(texts.at(-1), /Asked: \{"answers":\[\{"id":"db","selected":\[\],"custom":"because"\}/);
+  await client.close();
+
+  // Without a handler the capability is not declared, so the runtime never asks.
+  const plain = make('ask');
+  const said = [];
+  plain.on('notification', (n) => {
+    if (n.method === 'session.event' && n.params.sessionId === 's1' && n.params.event.type === 'assistant/message') said.push(n.params.event.data.message.content[0].text);
+  });
+  plain.start();
+  await plain.initialize({ cwd: process.cwd(), provider: 'deepseek-official', model: 'deepseek-flash' });
+  await plain.prompt('s1', 'hello');
+  await plain.wait('s1');
+  assert.match(said.at(-1), /All done\./);
+  await plain.close();
+});
+
+test('a refused resume surfaces the runtime\'s reason', async () => {
+  const client = make('no-resume');
+  client.start();
+  await client.initialize({ cwd: process.cwd(), provider: 'deepseek-official', model: 'deepseek-flash' });
+  await assert.rejects(client.resume('gone'), (e) => e instanceof JsonRpcResponseError && /session "gone" not found/.test(e.message));
+  await client.close();
 });
 
 test('a rejected initialize surfaces as JsonRpcResponseError', async () => {

@@ -1,12 +1,12 @@
 {
   "name": "dotswarm",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "private": true,
   "type": "module",
   "description": "Codex plugin: the coordinating model plans and supervises, a DeepSeek Harness Agent Team of Flash workers does the work",
   "license": "MIT",
   "engines": {
-    "node": ">=22"
+    "node": ">=24.9.0"
   },
   "scripts": {
     "setup": "node src/cli.mjs setup",
@@ -17,6 +17,6 @@
     "monitor": "node scripts/monitor.mjs"
   },
   "devDependencies": {
-    "@modelcontextprotocol/sdk": "1.26.0"
+    "@modelcontextprotocol/sdk": "1.32.2"
   }
 }
