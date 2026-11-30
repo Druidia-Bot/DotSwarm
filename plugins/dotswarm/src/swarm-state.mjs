@@ -10,8 +10,13 @@ const TEXT_CAP = 4000;
 
 const SIGNIFICANT = new Set([
   'team/member', 'team/task', 'team/message/queued', 'team/message/delivered',
-  'assistant/message', 'turn/end',
+  'subagent/catalog', 'assistant/message', 'turn/end',
 ]);
+
+function parseArguments(raw) {
+  if (raw && typeof raw === 'object') return raw;
+  try { return JSON.parse(raw); } catch { return {}; }
+}
 
 function textOf(content) {
   if (!Array.isArray(content)) return '';
@@ -79,6 +84,8 @@ export class SwarmState extends EventEmitter {
     } else if (method === 'subagent.started') {
       this.#session(params.childSessionId);
     } else if (method === 'subagent.finished') {
+      const member = this.#memberOf(params.childSessionId);
+      if (member) member.phase = params.status === 'ok' ? 'finished' : 'failed';
       this.subagentsFinished.push({
         session: params.childSessionId,
         name: this.nameFor(params.childSessionId),
@@ -95,11 +102,36 @@ export class SwarmState extends EventEmitter {
     if (significant) this.emit('change');
   }
 
+  #memberOf(sessionId) {
+    for (const m of this.members.values()) if (m.sessionId === sessionId) return m;
+    return null;
+  }
+
+  /** Whether any teammate is in the middle of a turn. */
+  teammateRunning() {
+    for (const m of this.members.values()) if (this.sessions.get(m.sessionId)?.status === 'running') return true;
+    return false;
+  }
+
   #applyEvent(sessionId, event) {
     if (!event || typeof event.type !== 'string') return false;
     const s = this.#session(sessionId);
     const data = event.data ?? {};
     switch (event.type) {
+      // A teammate is a named subagent: its parent's log records the name when it is created.
+      case 'subagent/catalog': {
+        if (!data.childId) return false;
+        const name = data.name ?? data.childId;
+        this.members.set(name, { id: data.childId, name, description: data.label ?? '', phase: data.phase ?? 'active', sessionId: data.childId });
+        const member = this.#session(data.childId);
+        member.name = name;
+        member.role = 'teammate';
+        return true;
+      }
+      case 'subagent/descriptor':
+        if (data.agentModel) s.model = data.agentModel;
+        return false;
+      // Harness versions before 0.2.1 recorded the roster and the mailbox as team events.
       case 'team/member': {
         const m = data.member;
         if (!m) return false;
@@ -150,6 +182,13 @@ export class SwarmState extends EventEmitter {
         s.toolCalls += 1;
         s.recentTools.push(data.name);
         if (s.recentTools.length > KEEP_TOOL_NAMES) s.recentTools.shift();
+        if (data.name === 'send_message') {
+          // Messages between members no longer have events of their own; the call is the record.
+          const args = parseArguments(data.arguments);
+          this.mail.queued += 1;
+          this.mail.recent.push({ id: data.callId, from: s.name ?? sessionId, to: String(args.agent ?? '?'), preview: String(args.message ?? '').slice(0, 300) });
+          if (this.mail.recent.length > KEEP_MAIL) this.mail.recent.shift();
+        }
         return false;
       case 'tool/result':
         if (data.error) {
@@ -159,6 +198,11 @@ export class SwarmState extends EventEmitter {
           return true;
         }
         return false;
+      case 'turn/start': {
+        const member = this.#memberOf(sessionId);
+        if (member && member.phase !== 'active') member.phase = 'active';
+        return false;
+      }
       case 'turn/end':
         s.turns += 1;
         if (sessionId === this.rootSessionId) {
@@ -169,6 +213,20 @@ export class SwarmState extends EventEmitter {
       default:
         return SIGNIFICANT.has(event.type);
     }
+  }
+
+  /**
+   * The roster and the board as notifications a successor state can apply. A reopened session does
+   * not replay its history, so the swarm that continues it starts from these.
+   */
+  carryOver() {
+    const event = (type, data) => ({ method: 'session.event', params: { sessionId: this.rootSessionId, event: { type, data } } });
+    return [
+      ...[...this.members.values()].map((m) => event('subagent/catalog', {
+        childId: m.sessionId, name: m.name, label: m.description, phase: m.phase === 'failed' ? 'failed' : 'finished',
+      })),
+      ...[...this.tasks.values()].map((task) => event('team/task', { task })),
+    ];
   }
 
   /** How many tool errors the run has had in total, leaving out the codes in `ignore`. */
@@ -201,7 +259,7 @@ export class SwarmState extends EventEmitter {
       if (t.status === 'deleted') continue;
       rows.push({
         id: t.id, subject: t.subject, status: t.status,
-        owner: t.ownerId ? this.nameFor(t.ownerId) : null, blockedBy: t.blockedBy ?? [],
+        owner: t.ownerId ? (t.ownerName ?? this.nameFor(t.ownerId)) : null, blockedBy: t.blockedBy ?? [],
       });
     }
     return rows;

@@ -1,7 +1,7 @@
 # managed-by: dotswarm. swarm_setup keeps this file current; remove this line to keep your own edits.
 name = "dotswarm-designer"
 description = "Taste work a cheap model does poorly: visual direction, design systems, logos and brand, the first instance of each page or screen type, and judging how finished screens look. Give it a brief and the exact files to produce, or the screenshot paths to judge."
-model = "gpt-6-astra"
+model = "gpt-6.2-astra"
 model_reasoning_effort = "medium"
 sandbox_mode = "workspace-write"
 developer_instructions = """

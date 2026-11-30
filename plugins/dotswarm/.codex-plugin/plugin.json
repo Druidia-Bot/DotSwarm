@@ -1,7 +1,7 @@
 {
   "name": "dotswarm",
-  "version": "1.8.0",
-  "description": "Hand planned coding work to a DeepSeek Flash agent team that coordinates through a shared task board, mailbox, and findings ledger while your model supervises.",
+  "version": "1.9.0",
+  "description": "Hand planned coding work to a DeepSeek Flash agent team that coordinates through a shared task board, direct messages, and a findings ledger while your model supervises.",
   "author": {
     "name": "Druidia Bot",
     "url": "https://github.com/Druidia-Bot"
@@ -14,10 +14,10 @@
   "interface": {
     "displayName": "DotSwarm",
     "shortDescription": "Delegate planned work to a DeepSeek agent team.",
-    "longDescription": "DotSwarm lets the model running your Codex session act as a foreman: it plans, hands the work to a team of inexpensive DeepSeek Flash agents running in the DeepSeek Harness, receives compressed state, steers on exceptions, applies the team's work as one patch, and sends a refactor team before a final sweep. Teams coordinate through a shared task board, durable mailbox, and findings ledger, and design work is iterated from real screenshots.",
+    "longDescription": "DotSwarm lets the model running your Codex session act as a foreman: it plans, hands the work to a team of inexpensive DeepSeek Flash agents running in the DeepSeek Harness, receives compressed state, steers on exceptions, applies the team's work as one patch, and sends a refactor team before a final sweep. Teams coordinate through a shared task board, direct messages, and a findings ledger, and design work is iterated from real screenshots.",
     "developerName": "Druidia Bot",
     "category": "Productivity",
-    "capabilities": ["Multi-agent coding", "Task board and mailbox", "Screenshot-driven design iteration"],
+    "capabilities": ["Multi-agent coding", "Task board and messages", "Screenshot-driven design iteration"],
     "websiteURL": "https://github.com/Druidia-Bot/DotSwarm",
     "defaultPrompt": [
       "Plan this task, then run it with the swarm and review the result.",

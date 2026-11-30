@@ -25,7 +25,7 @@ test('the Codex plugin launcher starts the MCP server, installs the subagents, a
   await client.connect(transport);
   assert.equal(client.getServerVersion().name, 'dotswarm');
   const tools = (await client.listTools()).tools.map((t) => t.name).sort();
-  assert.deepEqual(tools, ['swarm_doctor', 'swarm_inspect', 'swarm_list', 'swarm_result', 'swarm_resume', 'swarm_setup', 'swarm_start', 'swarm_status', 'swarm_steer', 'swarm_stop', 'swarm_task_add']);
+  assert.deepEqual(tools, ['swarm_answer', 'swarm_doctor', 'swarm_inspect', 'swarm_list', 'swarm_result', 'swarm_resume', 'swarm_setup', 'swarm_start', 'swarm_status', 'swarm_steer', 'swarm_stop', 'swarm_task_add']);
   const doctor = await client.callTool({ name: 'swarm_doctor', arguments: {} });
   const report = JSON.parse(doctor.content[0].text);
   assert.ok(Array.isArray(report.checks) && report.checks.length >= 4);

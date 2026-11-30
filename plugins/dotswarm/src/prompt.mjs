@@ -6,17 +6,17 @@ export const REPORT_HEADINGS = ['Summary', 'Changes', 'Verification', 'Unresolve
 
 export const WORKER_PROTOCOL = `TEAM PROTOCOL (give this to every teammate verbatim)
 Before starting:
-- Call team_task_list and team_task_get for your assigned task. Claim it with team_task_update action=claim using the current revision.
+- Call team_task_list and team_task_get for your assigned task. Claim it with team_task_update action=claim and expected_revision set to the current revision.
 - Call mcp__findings__list_findings for your scope before touching code. Later calls pass since with the last id you saw.
 While working:
 - Keep your task's write scopes. If you must touch files outside them, message the lead first.
 - Record discoveries that affect other tasks, warnings, and failures with mcp__findings__record_finding (author = your teammate name). Do not record routine progress.
-- Message a teammate directly with send_message only when they need information from you. Do not send status chatter.
+- Message a teammate directly with send_message (agent = the name list_agents shows) only when they need information from you. Do not send status chatter.
 When blocked:
 - Message the teammate who can unblock you; if none can, message the lead with the exact blocker and evidence.
 When finished:
 - Run the verification named in your task. Complete the task with team_task_update action=complete only after verification passed or you have recorded the failure as a finding.
-- Send the lead one message: what changed, files changed, tests run with results, unresolved concerns.`;
+- Send the lead one message with send_message agent=lead: what changed, files changed, tests run with results, unresolved concerns. Completing a task wakes nobody; this message is what tells the lead you are done.`;
 
 function bullet(items) {
   return items.map((item) => `- ${item}`).join('\n');
@@ -49,12 +49,31 @@ export function buildResumeSection(resume) {
     ? resume.tasks.map((t) => `- ${t.id} [${t.status}${t.owner ? `, was ${t.owner}` : ''}] ${t.subject}`).join('\n')
     : '- (the previous team had not created tasks yet)';
   return `RESUMING PREVIOUS SWARM ${resume.fromSwarmId}
-A previous team worked on this objective in this same workspace and was interrupted. Its teammates and task board are gone, but its work on disk and its findings ledger remain. The ledger already holds ${resume.findingsCount} entries from that team, including its plan, decisions, warnings, and results. Read the whole ledger with mcp__findings__list_findings before planning; do not redo verified work, and do not trust unverified claims.
+A previous team worked on this objective in this same workspace and you are a new Lead taking over. Its teammates and task board are gone, but its work on disk and its findings ledger remain. The ledger already holds ${resume.findingsCount} entries from that team, including its plan, decisions, warnings, and results. Read the whole ledger with mcp__findings__list_findings before planning; do not redo verified work, and do not trust unverified claims.
 
 PREVIOUS TASK BOARD (final state)
 ${board}
 
 ${resume.lastLeadMessage ? `PREVIOUS LEAD'S LAST MESSAGE\n${resume.lastLeadMessage}\n\n` : ''}${resume.instruction ? `THE COORDINATOR'S INSTRUCTION FOR THE RESUME\n${resume.instruction}\n\n` : ''}Re-create only the remaining work as tasks, verify what the previous team claimed as complete, then continue to the FINAL REPORT.`;
+}
+
+/**
+ * What a Lead is told when its own session is reopened: it still has its history, its board, and
+ * its teammates, so it needs only what changed.
+ * @param {object} resume
+ * @param {string} resume.fromSwarmId
+ * @param {string} [resume.instruction]
+ * @param {number} resume.maxAgents
+ * @param {Array<object>} [resume.skills] skills fetched again for this run; their folders have moved
+ */
+export function buildReattachPrompt(resume) {
+  return `[Coordinator steer] RESUMING
+Your runtime was stopped and has been started again; this is the same session, so your history, the task board, and the findings ledger are all intact. Nothing else was carried over: any turn that was running when the runtime stopped ended there, and files may have changed since.
+- Call list_agents, team_task_list, and mcp__findings__list_findings (since the last id you saw) before doing anything else.
+- A teammate shown as inactive is not working. Give it its next piece of work with send_message, which starts it again with its memory intact; start a new teammate only for work no existing one fits. The budget is ${resume.maxAgents} teammates in total, counting those you already created.
+- A task still marked in_progress was interrupted: ask its owner to verify the state on disk and finish it, or reassign it.
+${resume.skills?.length ? `\n${buildSkillsSection(resume.skills)}\nThese folders replace any skill paths you were given before; use these from now on.\n` : ''}${resume.instruction ? `\nTHE COORDINATOR'S INSTRUCTION FOR THE RESUME\n${resume.instruction.trim()}\n` : ''}
+Continue until the work is complete, then give the FINAL REPORT again in the same format, covering the whole job and reflecting acceptance commands rerun after your last edit.`;
 }
 
 /**
@@ -104,6 +123,7 @@ export function buildBriefSection({ briefPath, briefWords, notesDir }) {
   return `BRIEF MODE
 This swarm reads the sources named in the objective and context and writes one brief. The coordinator is the strongest writer on the project and will produce the final work from this brief alone, without opening the sources. Everything it needs must be in the brief; nothing else should be.
 - Do not modify the workspace. Teammates write working notes under ${notesDir}/<name>.md; the Lead writes the brief to ${briefPath}.
+- When a fact about the outside world decides something and the sources do not settle it, check it with web search, which costs nothing extra on this model, and cite the page. A search result is a candidate until a second identifier matches.
 - Budget: at most ${briefWords} words. Cut explanation, never facts, rules, or numbers.
 - Quote verbatim, never paraphrase: rules and requirements, statements from the owner or user, required or forbidden wording, legal and claim language, names, numbers, and dates. Paraphrase only background explanation.
 - Every quoted rule and fact carries its source as path:line. Mark each fact confirmed (stated by the owner or an authoritative source that matches) or candidate (anything else).
@@ -158,7 +178,7 @@ export function buildLeadPrompt(spec) {
     : '- The objective is met and every change is verified by running the relevant tests or commands.';
   return `You are the Team Lead of swarm ${spec.swarmId}. The coordinator, the supervising architect, planned this work and will review the outcome. The coordinator is not in this conversation; messages framed as [Coordinator steer] are its instructions and take priority.
 
-Use Agent Teams for this work. Create at most ${spec.maxAgents} teammates in total with spawn_teammate (fresh context); this is a hard budget the coordinator sized the run with, so when more work appears, give it to an existing teammate through the task board instead of spawning another. Coordinate them through the shared task board and mailbox. Do the planning, arbitration, and final review yourself; delegate exploration, implementation, testing, and review to teammates so they run in parallel.
+Run this work as a team. Create at most ${spec.maxAgents} teammates in total with the subagent tool, giving each a short lowercase name (the name is how everyone addresses it) and a one-line description; this is a hard budget the coordinator sized the run with, so when more work appears, give it to an existing teammate with send_message instead of starting another. A teammate that has finished stays available: send_message starts it again with its memory intact. Coordinate through the shared task board (team_task_create, team_task_list, team_task_get, team_task_update) and direct messages. Do the planning, arbitration, and final review yourself; delegate exploration, implementation, testing, and review to teammates so they run in parallel.
 
 WORKSPACE
 ${spec.workspace}${spec.isolated ? ' (an isolated git worktree on its own branch; commit nothing, the coordinator reconciles the diff)' : ''}
@@ -178,10 +198,11 @@ Adjust the roster to the work; fewer teammates is better when the work is small.
 
 HOW TO RUN THE SWARM
 1. Inspect the workspace briefly, then create the shared tasks with team_task_create: one per meaningful work unit, each with a complete description, acceptance criteria, write scopes, and blocked_by dependencies. Record the task plan as a finding of type decision with author lead and scope plan; record any later change to the plan the same way. The coordinator wakes on that scope to check the plan before the team builds on it.
-2. Spawn teammates. Each spawn prompt must contain: the objective in one paragraph, the task ids they own, the acceptance criteria for those tasks, the exact verification commands, and the TEAM PROTOCOL below verbatim. The reviewer's prompt also contains the REVIEW STANDARD below verbatim.
-3. Monitor with list_agents, team_task_list, mcp__findings__list_findings, and wait_agent. After each wakeup ask: what do we know, what conflicts, what is unverified, is another teammate actually useful? Redirect with send_message. Reassign or reopen tasks that stall.
+2. Start the teammates. Each one's prompt must contain: the objective in one paragraph, the task ids they own, the acceptance criteria for those tasks, the exact verification commands, and the TEAM PROTOCOL below verbatim. The reviewer's prompt also contains the REVIEW STANDARD below verbatim.
+3. Monitor with list_agents, team_task_list, mcp__findings__list_findings, and wait_agent. wait_agent returns only when a message reaches you or a teammate finishes; a task changing on the board does not wake you or anyone else, so whenever you change a task someone must act on, tell them with send_message. After each wakeup ask: what do we know, what conflicts, what is unverified, is another teammate actually useful? Redirect with send_message. Reassign or reopen tasks that stall, and stop a teammate that is stuck or working on the wrong thing with interrupt_agent before redirecting it.
    The coordinator's instructions arrive two ways: as a [Coordinator steer] message at your next turn, and immediately as a finding of type steer with author coordinator. After every wait_agent and before completing any task, call mcp__findings__list_findings with since set to the last finding id you have seen, so you read only new entries; apply new steers at once. A steer beginning "TASK REQUEST" becomes a task on the board with team_task_create. Each steer id counts once; do not re-apply one you already handled.
-   Anything you need from the coordinator (a decision, a file you must not edit, missing configuration, an approval) is a finding of type question with scope coordinator. The coordinator sees those directly; do not bury them in messages. When the coordinator answers, record the outcome as a finding of type result that names the question id.
+   Anything you need from the coordinator (a decision, a file you must not edit, missing configuration, an approval) is a finding of type question with scope coordinator. The coordinator sees those directly; do not bury them in messages. When the coordinator answers, record the outcome as a finding of type result that names the question id. Keep working on everything the question does not block.
+   ask_user_question also reaches the coordinator, and it stops you until the answer comes back. Use it only when no work at all can continue without the answer, and offer options when the choice is between known alternatives. Never use it for questions meant for the owner.
    This team cannot generate raster images; no image-generation tool exists here. When the work needs new images, write each image's generation prompt and specification (file name, dimensions, placement, alt text, what it must and must not show) to the files the work calls for, and record a finding of type question with scope coordinator listing them. The coordinator generates the images; your team then verifies, crops, and places them. Vector graphics you can write yourself (SVG) are fine.
    If a build tool, test runner, or package install fails with EPERM, spawn errors, or a sandbox escalation message, do not reverse-engineer the tool. Record a finding of type failure with the exact error and stop that workstream; the coordinator restarts the swarm with a different permission mode.
 4. When all tasks are complete, review the complete diff yourself, run the acceptance verification, and fix or delegate anything that fails.

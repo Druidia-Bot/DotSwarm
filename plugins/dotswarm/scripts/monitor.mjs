@@ -22,7 +22,10 @@ if (id === 'latest') {
 }
 const dir = path.join(swarmsDir(), id);
 const spec = JSON.parse(fs.readFileSync(path.join(dir, 'spec.json'), 'utf8'));
-const state = new SwarmState(`swarm-${id}`);
+// A resumed swarm may run in the Lead session of the swarm it continues.
+let saved = {};
+try { saved = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')); } catch { /* not written yet */ }
+const state = new SwarmState(saved.rootSessionId ?? spec.resume?.sessionId ?? `swarm-${id}`);
 const lines = fs.readFileSync(path.join(dir, 'events.jsonl'), 'utf8').split('\n').filter(Boolean);
 let first = null; let last = null; let exit = null; const stderr = []; const prompts = [];
 for (const line of lines) {
@@ -44,7 +47,7 @@ console.log('\nROSTER');
 for (const r of state.roster()) console.log(`  ${r.name.padEnd(16)} ${String(r.status).padEnd(12)} ${r.phase ?? ''} tools=${r.toolCalls ?? state.sessions.get(state.rootSessionId).toolCalls} ${r.error ? 'ERROR ' + r.error : ''}`);
 console.log('\nTASKS ' + JSON.stringify(state.taskCounts()));
 for (const t of state.taskBoard()) console.log(`  ${t.id.padEnd(8)} ${t.status.padEnd(12)} ${(t.owner ?? '-').padEnd(14)} ${t.subject}${t.blockedBy.length ? '  blockedBy ' + t.blockedBy.join(',') : ''}`);
-console.log(`\nMAIL queued ${state.mail.queued} delivered ${state.mail.delivered}`);
+console.log(`\nMESSAGES ${state.mail.queued}`);
 for (const m of state.mail.recent.slice(-8)) console.log(`  ${m.from} -> ${m.to}: ${m.preview.replace(/\s+/g, ' ').slice(0, 160)}`);
 console.log(`\nFINDINGS ${findings.length}`);
 for (const f of findings.slice(-8)) console.log(`  ${f.id} [${f.type}] (${f.scope}) ${f.author}: ${f.message.replace(/\s+/g, ' ').slice(0, 220)}`);

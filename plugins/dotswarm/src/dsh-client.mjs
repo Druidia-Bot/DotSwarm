@@ -1,8 +1,9 @@
 // Minimal newline-delimited JSON-RPC client for a dsh SDK-profile runtime.
-// Speaks exactly the documented SDK protocol: initialize, session/prompt, shutdown,
-// plus the session.event / session.status / subagent.started / subagent.finished
-// notifications. Written here because the published SDK client pins a different
-// dsh version than the one we install.
+// Speaks the documented SDK protocol and nothing else: initialize, session/prompt,
+// session/resume, session/wait, shutdown; the session.event / session.status /
+// subagent.started / subagent.finished / user-question.cancelled notifications; and the two
+// requests the runtime sends us, user-question/ask and approval/request. Written here because
+// the published SDK client pins a different dsh version than the one we install.
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import readline from 'node:readline';
@@ -40,6 +41,7 @@ export class DshClient extends EventEmitter {
   #exit = null;
   #stderrTail = '';
   #options;
+  #handlers = new Map();
 
   /**
    * @param {object} options
@@ -117,9 +119,25 @@ export class DshClient extends EventEmitter {
       this.emit('notification', { method: frame.method, params: frame.params ?? {} });
       return;
     }
-    if (frame.method !== undefined && frame.id !== undefined) {
-      // Server-to-client requests are a dead capability upstream; answer method-not-found.
-      this.#write({ jsonrpc: '2.0', id: frame.id, error: { code: -32601, message: 'unsupported' } });
+    if (frame.method !== undefined && frame.id !== undefined) this.#serve(frame);
+  }
+
+  /**
+   * Answer one kind of request from the runtime with `handler(params)`. The handler may take as
+   * long as it needs: the runtime keeps the asking tool call open until the response arrives.
+   */
+  handle(method, handler) {
+    this.#handlers.set(method, handler);
+  }
+
+  async #serve({ id, method, params }) {
+    const reply = (body) => { try { this.#write({ jsonrpc: '2.0', id, ...body }); } catch { /* the runtime is gone */ } };
+    const handler = this.#handlers.get(method);
+    if (!handler) return reply({ error: { code: -32601, message: `unsupported: ${method}` } });
+    try {
+      reply({ result: (await handler(params ?? {})) ?? {} });
+    } catch (error) {
+      reply({ error: { code: -32603, message: String(error?.message ?? error) } });
     }
   }
 
@@ -136,10 +154,11 @@ export class DshClient extends EventEmitter {
   request(method, params, timeoutMs = this.#options.requestTimeoutMs) {
     const id = this.#nextId++;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      // A timeout of 0 waits for the answer or for the runtime to go away.
+      const timer = timeoutMs > 0 ? setTimeout(() => {
         this.#pending.delete(id);
         reject(new RequestTimeoutError(method, timeoutMs));
-      }, timeoutMs);
+      }, timeoutMs) : null;
       this.#pending.set(id, { method, resolve, reject, timer });
       try {
         this.#write(params === undefined ? { jsonrpc: '2.0', id, method } : { jsonrpc: '2.0', id, method, params });
@@ -159,12 +178,30 @@ export class DshClient extends EventEmitter {
     }
   }
 
-  /** Process-wide handshake; the server validates the provider/model route here. */
+  /**
+   * Process-wide handshake; the server validates the provider/model route here.
+   * Questions and approvals come to us only when a handler for them is registered first.
+   */
   initialize({ cwd, provider, model, reasoningEffort, maxTokens }) {
     const params = { cwd, provider, model };
     if (reasoningEffort) params.reasoningEffort = reasoningEffort;
     if (maxTokens) params.maxTokens = maxTokens;
+    if (this.#handlers.has('user-question/ask')) params.capabilities = { userQuestions: true };
+    if (this.#handlers.has('approval/request')) params.approvalRequests = true;
     return this.request('initialize', params, this.#options.initializeTimeoutMs);
+  }
+
+  /** Reopen a persisted session exactly as it was; rejects when it is missing, unreadable, or in use. */
+  resume(sessionId) {
+    return this.request('session/resume', { sessionId }, this.#options.initializeTimeoutMs);
+  }
+
+  /**
+   * Resolves once the session is idle and the work of its subagents has finished; rejects when the
+   * agent failed without ending its turn. It can take the whole run, so it has no deadline of its own.
+   */
+  wait(sessionId) {
+    return this.request('session/wait', { sessionId }, 0);
   }
 
   /** Queue one user message; resolves with the durable messageId, never waits for the agent. */

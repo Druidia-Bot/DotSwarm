@@ -39,9 +39,9 @@ test('setup installs the subagents, refreshes its own, and never touches the use
 
 test('model choices in agents.json are applied and survive a refresh; the files stay managed', () => {
   const { overridesFile } = agentsModule;
-  assert.match(fs.readFileSync(agentPath('dotswarm-designer'), 'utf8'), /^model = "gpt-6-astra"$/m);
+  assert.match(fs.readFileSync(agentPath('dotswarm-designer'), 'utf8'), /^model = "gpt-6.2-astra"$/m);
   fs.rmSync(agentPath('dotswarm-writer'));
-  assert.equal(installAgents().find((a) => a.name === 'dotswarm-writer').model, 'gpt-6.1-sol', 'the writer ships on the current Sol');
+  assert.equal(installAgents().find((a) => a.name === 'dotswarm-writer').model, 'gpt-6.2-sol', 'the writer ships on the current Sol');
 
   fs.mkdirSync(path.dirname(overridesFile()), { recursive: true });
   fs.writeFileSync(overridesFile(), JSON.stringify({

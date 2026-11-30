@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The MCP server the coordinator (the model running the Codex session) talks to.
 // A small set of tools; everything below them is the DeepSeek Harness Agent Teams runtime.
-import { DEFAULTS, VERSION, deepseekKeySource, dshCurrent, dshInstalled, keyFile } from './config.mjs';
+import { DEFAULTS, MIN_NODE, VERSION, deepseekKeySource, dshCurrent, dshInstalled, keyFile, nodeSupported } from './config.mjs';
 import { serveStdio } from './mcp.mjs';
 import { runDoctor, runSetup } from './setup.mjs';
 import { installAgents } from './agents.mjs';
@@ -33,14 +33,14 @@ const TOOLS = [
         acceptance_criteria: { type: 'array', items: { type: 'string' }, description: 'Concrete, checkable criteria, including the exact test or verification commands.' },
         context: { type: 'string', description: 'Context packet: relevant repo facts, constraints, decisions already made, things not to touch. Not the conversation.' },
         workspace: { type: 'string', description: 'Absolute path of the checkout the team works in.' },
-        max_agents: { type: 'integer', minimum: 1, maximum: DEFAULTS.maxAgentsCap, description: `Teammate budget the Lead is told to stay within (default ${DEFAULTS.maxAgents}). The runtime cannot refuse a spawn, so it is not enforced; swarm_status reports teammatesOverBudget if the Lead exceeds it. Small tasks need 1 or 2.` },
+        max_agents: { type: 'integer', minimum: 1, maximum: DEFAULTS.maxAgentsCap, description: `Teammate budget the Lead is told to stay within (default ${DEFAULTS.maxAgents}). The runtime does not enforce it; swarm_status reports teammatesOverBudget if the Lead exceeds it. Small tasks need 1 or 2.` },
         roles: { type: 'array', items: { type: 'string' }, description: 'Optional role hints such as "explorer: ..." or "tester: ...".' },
         isolate: { type: 'boolean', description: 'Run in a fresh git worktree on branch swarm/<id> so the main checkout stays untouched. Default: true whenever the workspace is a git repository. Pass false to work directly in the checkout.' },
-        permission_mode: { type: 'string', enum: DEFAULTS.permissionModes, description: `Runtime sandbox for the team (default ${DEFAULTS.permissionMode}). workspace-write confines writes to the workspace but on Windows it also blocks spawning native toolchain binaries such as esbuild and workerd, so npm install, vitest, Astro, and wrangler fail. Use danger-full-access for real build work and rely on the objective's boundaries; use read-only for exploration-only swarms.` },
-        design: { type: 'boolean', description: `Set true whenever the work includes anything a person will look at. Switches the team to the image-capable ${DEFAULTS.visionModel} and requires screenshot-driven iteration on every screen (render with Playwright at mobile and desktop sizes, view with read_image, critique, improve, at least two rounds).` },
+        permission_mode: { type: 'string', enum: DEFAULTS.permissionModes, description: `Runtime sandbox for the team (default ${DEFAULTS.permissionMode}). workspace-write confines writes to the workspace: on Windows npm install then needs your approval (its cache is outside the workspace) and tools that start child processes through cmd.exe, as many test runners and build tools do, are refused. Use danger-full-access for real build work and rely on the objective's boundaries; use read-only for exploration-only swarms. Outside danger-full-access a member that needs to step out of the sandbox asks you and waits: the request appears in openQuestions and you decide it with swarm_answer, one operation at a time.` },
+        design: { type: 'boolean', description: 'Set true whenever the work includes anything a person will look at. Requires screenshot-driven iteration on every screen (render with Playwright at mobile and desktop sizes, view with read_image, critique, improve, at least two rounds).' },
         mode: { type: 'string', enum: DEFAULTS.modes, description: 'build (default): implement work you specified. brief: read the sources named in objective and context and write one condensed brief (result.brief.path) you read instead of the sources; nothing in the workspace changes. verify: run every acceptance command and standard check, fix mechanical defects in place, and escalate only judgment problems as open questions. refactor: resolve an audit list you supply. Brief and verify work in the checkout; build and refactor use a worktree in a git repo.' },
         brief_words: { type: 'integer', minimum: 1000, maximum: DEFAULTS.briefWordsCap, description: `Word budget for a brief swarm's brief (default ${DEFAULTS.briefWords}).` },
-        model: { type: 'string', description: `Model for every team member (default ${DEFAULTS.model}; design swarms default to ${DEFAULTS.visionModel}).` },
+        model: { type: 'string', description: `Model for every team member (default ${DEFAULTS.model}, which also reads images).` },
         reasoning_effort: { type: 'string', enum: ['off', 'low', 'high', 'max'], description: 'DeepSeek reasoning effort for the team.' },
         max_tokens: { type: 'integer', minimum: 1024, description: 'Per-response output token cap for team members.' },
       },
@@ -48,7 +48,7 @@ const TOOLS = [
   },
   {
     name: 'swarm_status',
-    description: 'Compact state of a swarm: phase, roster, task counts, open questions for you, new findings since the id you pass, filtered tool errors, cost, last Lead message. Pass wait_ms to block (up to 600000) until the swarm needs you: the Lead posts a plan, a question, a failure, three or more warnings or tool errors, or the run goes idle, stops, or fails. Routine progress is held and summarized in findings.newByType; the result names the reason in wake. Pass since_finding with the latestId from your previous call so you only read new ledger entries.',
+    description: 'Compact state of a swarm: phase, roster, task counts, open questions for you, new findings since the id you pass, filtered tool errors, cost, last Lead message. An open question marked blocking has a team member stopped on it: answer it with swarm_answer before anything else. Pass wait_ms to block (up to 600000) until the swarm needs you: the Lead posts a plan, a question, a failure, three or more warnings or tool errors, or the run goes idle (the Lead and every teammate have stopped), stops, or fails. Routine progress is held and summarized in findings.newByType; the result names the reason in wake. Pass since_finding with the latestId from your previous call so you only read new ledger entries.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -88,8 +88,24 @@ const TOOLS = [
     },
   },
   {
+    name: 'swarm_answer',
+    description: 'Answer one of a swarm\'s openQuestions by its finding id. A question marked blocking was asked through the runtime and the member who asked is stopped on it: your answer goes straight back and the member continues. Give selected when it lists options, text otherwise or as well. An approval request (a member in a sandboxed swarm asking to step outside it) takes decision allow or reject, for that one operation. Any other open question is delivered to the Lead as a steer.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['swarm_id', 'question'],
+      properties: {
+        swarm_id: { type: 'string' },
+        question: { type: 'string', description: 'The finding id of the open question, such as F-012.' },
+        text: { type: 'string', description: 'Your answer in words.' },
+        selected: { type: 'array', items: { type: 'string' }, description: 'The option label or labels you choose, exactly as the question lists them.' },
+        decision: { type: 'string', enum: ['allow', 'reject'], description: 'For an approval request only.' },
+      },
+    },
+  },
+  {
     name: 'swarm_inspect',
-    description: 'Drill into one part of a swarm when status is not enough. Scopes: tasks, findings, roster, mail, errors, lead, member:<name>, events, prompts. Costs context; prefer swarm_status.',
+    description: 'Drill into one part of a swarm when status is not enough. Scopes: tasks, findings, roster, mail (messages members sent each other), errors, lead, member:<name>, events, prompts. Costs context; prefer swarm_status.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -129,7 +145,7 @@ const TOOLS = [
   },
   {
     name: 'swarm_resume',
-    description: 'Continue a swarm whose server process is gone (phase detached) or that already finished (its idle runtime is stopped first). Starts a fresh team on the same workspace or worktree, seeded with the previous task board, the complete findings ledger, and the previous Lead\'s last report. The old teammates cannot be reattached. Returns the new swarm_id.',
+    description: 'Continue a swarm whose server process is gone (phase detached) or that already finished (its idle runtime is stopped first), on the same workspace or worktree. When mode and design are unchanged the Lead\'s own session is reopened: it keeps its history and its task board and can start its teammates again with their memory intact (resumed.kind reattached). When you change mode or design, or the session cannot be reopened, a new Lead starts instead, seeded with the previous task board, the complete findings ledger, and the previous Lead\'s last report (resumed.kind seeded, with why). Either way a turn that was running when the runtime stopped is not continued. Returns the new swarm_id.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -150,12 +166,12 @@ const TOOLS = [
   },
   {
     name: 'swarm_doctor',
-    description: 'Check that DotSwarm can run: Node, pnpm, the pinned DeepSeek Harness and whether the installed one is that version, the swarm profile, the subagents, and the DeepSeek API key. Also names the secret-looking environment variables withheld from the team. Returns the data directory and the key file path to tell the user about.',
+    description: 'Check that DotSwarm can run: Node, the pinned DeepSeek Harness and whether the installed one is that version, the swarm profile, the subagents, and the DeepSeek API key. Also names the secret-looking environment variables withheld from the team. Returns the data directory and the key file path to tell the user about.',
     inputSchema: { type: 'object', additionalProperties: false, properties: {} },
   },
   {
     name: 'swarm_setup',
-    description: 'Setup: installs the pinned DeepSeek Harness and the Agent Teams bundle into the DotSwarm data directory, replacing an older version a previous release left, and verifies the profile. Takes a few minutes and needs npm and pnpm on PATH. Safe to rerun. The DeepSeek API key is not handled here; the result names the file the user must put it in.',
+    description: `Setup: installs the pinned DeepSeek Harness into the DotSwarm data directory, replacing an older version a previous release left, and writes and verifies the swarm profile. Takes a few minutes and needs npm on PATH and Node ${MIN_NODE} or newer. Safe to rerun. The DeepSeek API key is not handled here; the result names the file the user must put it in.`,
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -211,6 +227,11 @@ function setupHint(reason) {
   return `${reason} Call swarm_setup to install the runtime, then ask the user to put DEEPSEEK_API_KEY=... in ${keyFile()}. swarm_doctor reports the state.`;
 }
 
+/** The harness refuses to start on an older Node, and the runtime runs on the Node that runs this server. */
+function requireNode() {
+  if (!nodeSupported()) throw new Error(`The DeepSeek Harness needs Node ${MIN_NODE} or newer and this server runs on Node ${process.versions.node}. Ask the user to update Node and start a new session; the subagents work meanwhile.`);
+}
+
 async function waitUntilIdle(swarm, waitMs) {
   const deadline = Date.now() + waitMs;
   while (swarm.phase !== 'idle' && swarm.alive && Date.now() < deadline) {
@@ -223,6 +244,7 @@ async function call(name, args) {
     case 'swarm_start': {
       if (!dshInstalled()) throw new Error(setupHint('DeepSeek Harness is not installed.'));
       if (!dshCurrent()) throw new Error(setupHint('The installed DeepSeek Harness is not the version this release of DotSwarm pins.'));
+      requireNode();
       if (!deepseekKeySource()) throw new Error(`No DEEPSEEK_API_KEY found in the environment or in ${keyFile()}. Ask the user to add it, then retry.`);
       const swarm = await manager.start(args);
       return {
@@ -247,6 +269,8 @@ async function call(name, args) {
     }
     case 'swarm_steer':
       return manager.get(args.swarm_id).steer(String(args.instruction ?? ''));
+    case 'swarm_answer':
+      return manager.get(args.swarm_id).answer(args.question, { text: args.text, selected: args.selected, decision: args.decision });
     case 'swarm_task_add':
       return manager.get(args.swarm_id).addTask({
         subject: args.subject, description: args.description, writeScopes: args.write_scopes ?? [], blockedBy: args.blocked_by ?? [],
@@ -262,8 +286,10 @@ async function call(name, args) {
       return manager.get(args.swarm_id).stop({ removeWorktree: Boolean(args.remove_worktree) });
     case 'swarm_resume': {
       if (!dshInstalled()) throw new Error(setupHint('DeepSeek Harness is not installed.'));
+      if (!dshCurrent()) throw new Error(setupHint('The installed DeepSeek Harness is not the version this release of DotSwarm pins.'));
+      requireNode();
       const swarm = await manager.resume(args.swarm_id, { instruction: args.instruction, maxAgents: args.max_agents, mode: args.mode, design: args.design });
-      return { swarmId: swarm.id, resumedFrom: args.swarm_id, phase: swarm.phase, workspace: swarm.workspace, branch: swarm.branch, ...skillsSummary(swarm) };
+      return { swarmId: swarm.id, resumedFrom: args.swarm_id, resumed: swarm.resumed, phase: swarm.phase, workspace: swarm.workspace, branch: swarm.branch, ...skillsSummary(swarm) };
     }
     case 'swarm_find_skills': {
       if (!dotbot) throw new Error('DotBot is not connected; plan without skills.');
@@ -317,5 +343,5 @@ serveStdio({
   call,
   onInitialize,
   onClose: shutdown,
-  instructions: () => `DotSwarm runs DeepSeek Flash agent teams so your tokens go to judgment, not reading or routine work. Use mode brief to have the team read sources and return one brief, build for work a spec and a command fully determine, and verify to check finished work and fix mechanical defects. Write what users read or see and make the decisions yourself. Do not read what the swarm wrote: read the brief, openQuestions, ownerQuestions, and ledger.open. ${subagentNote()} Wait with swarm_status wait_ms 300000 to 600000; never poll. Call swarm_stop when you are finished with a swarm. If a tool says setup is needed, call swarm_setup, then swarm_doctor.${dotbot ? ' DotBot skills are available: while planning, call swarm_find_skills with your work units and pass the useful matches to swarm_start as skills.' : ''}`,
+  instructions: () => `DotSwarm runs DeepSeek Flash agent teams so your tokens go to judgment, not reading or routine work. Use mode brief to have the team read sources and return one brief, build for work a spec and a command fully determine, and verify to check finished work and fix mechanical defects. Write what users read or see and make the decisions yourself. Do not read what the swarm wrote: read the brief, openQuestions, ownerQuestions, and ledger.open. Answer an open question with swarm_answer; one marked blocking has a team member stopped on it. ${subagentNote()} Wait with swarm_status wait_ms 300000 to 600000; never poll. Call swarm_stop when you are finished with a swarm. If a tool says setup is needed, call swarm_setup, then swarm_doctor.${dotbot ? ' DotBot skills are available: while planning, call swarm_find_skills with your work units and pass the useful matches to swarm_start as skills.' : ''}`,
 });

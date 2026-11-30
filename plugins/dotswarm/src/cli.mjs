@@ -33,14 +33,39 @@ async function smoke() {
     isolate: false,
   });
   console.log(`started ${swarm.id}`);
-  const deadline = Date.now() + 10 * 60_000;
-  while (swarm.phase !== 'idle' && swarm.alive && Date.now() < deadline) {
-    await swarm.waitForChange(20_000);
-    const s = swarm.status();
-    console.log(`[${s.elapsedSeconds}s] ${s.phase} roster=${s.roster.length} tasks=${JSON.stringify(s.tasks.counts)} tokens=${JSON.stringify(s.cost.swarmTokens)}`);
-  }
-  console.log(JSON.stringify(await swarm.result(), null, 2));
+  const run = async (s) => {
+    const deadline = Date.now() + 10 * 60_000;
+    while (s.phase !== 'idle' && s.alive && Date.now() < deadline) {
+      await s.waitForChange(20_000);
+      const now = s.status();
+      console.log(`[${now.elapsedSeconds}s] ${now.phase} roster=${now.roster.map((r) => `${r.name}:${r.phase ?? r.status}`).join(',')} tasks=${JSON.stringify(now.tasks.counts)} messages=${now.messages} tokens=${JSON.stringify(now.cost.swarmTokens)}`);
+    }
+    return s.result();
+  };
+  const first = await run(swarm);
+  console.log(JSON.stringify(first, null, 2));
+  const read = () => { try { return fs.readFileSync(path.join(workspace, 'hello.txt'), 'utf8'); } catch { return null; } };
+  const checks = [
+    ['the Lead finished with a report', first.complete],
+    ['hello.txt has the line', /^hello from the swarm\r?\n?$/.test(read() ?? '')],
+    ['a named teammate did the work', swarm.status().roster.length === 2],
+    ['the task board was used', first.tasks.completed >= 1],
+  ];
+  // Stop the runtime and reopen the same Lead session: the wire contract's resume, end to end.
   await swarm.stop();
+  const again = await manager.resume(swarm.id, { instruction: 'Have the teammate you already have append a second line "resumed" to hello.txt, then verify the file has exactly two lines.' });
+  console.log(`resumed as ${again.id}: ${JSON.stringify(again.resumed)}`);
+  const second = await run(again);
+  console.log(JSON.stringify({ report: second.report, tasks: second.tasks, roster: again.status().roster, cost: second.cost.swarmTokens }, null, 2));
+  checks.push(
+    ['the Lead session was reopened', again.resumed?.kind === 'reattached'],
+    ['the reopened Lead finished with a report', second.complete],
+    ['hello.txt gained the second line', /^hello from the swarm\r?\nresumed\r?\n?$/.test(read() ?? '')],
+    ['no second teammate was needed', again.status().roster.length === 2],
+  );
+  await again.stop();
+  print(checks.map(([label, ok]) => ({ label, ok: Boolean(ok) })));
+  if (!checks.every(([, ok]) => ok)) process.exitCode = 1;
 }
 
 try {
