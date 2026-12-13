@@ -3,7 +3,7 @@
 // plugin runs from a Codex plugin cache with nothing installed but Node.
 import readline from 'node:readline';
 
-const SUPPORTED_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+const SUPPORTED_PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 
 /**
  * @param {object} options

@@ -161,8 +161,8 @@ const TOOLS = [
   },
   {
     name: 'swarm_list',
-    description: 'List swarms known to this server, including detached ones left by earlier server processes (resumable with swarm_resume).',
-    inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+    description: 'List the most recent swarms, oldest first, including detached ones left by earlier server processes (resumable with swarm_resume).',
+    inputSchema: { type: 'object', additionalProperties: false, properties: { limit: { type: 'integer', minimum: 1, maximum: 200, description: 'How many to return. Default 25.' } } },
   },
   {
     name: 'swarm_doctor',
@@ -301,7 +301,7 @@ async function call(name, args) {
       };
     }
     case 'swarm_list':
-      return manager.list();
+      return manager.list({ limit: Math.min(200, Math.max(1, Math.trunc(Number(args.limit)) || 25)) });
     case 'swarm_doctor':
       return { ...(await runDoctor({ agents: codexAgents })), dotbot: dotbot ? { connected: true, baseUrl: dotbot.baseUrl } : { connected: false, reason: dotbotSkipReason } };
     case 'swarm_setup':
