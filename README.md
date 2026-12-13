@@ -47,7 +47,14 @@ Swarms need the DeepSeek side. In a fresh Codex session, ask it to set DotSwarm 
 DEEPSEEK_API_KEY=...
 ```
 
-`swarm_doctor` confirms everything, including which subagents are installed. Claude Code users can add the same repository as a marketplace; the plugin manifest for it is included, and there the designer and the writer load as plugin agents (`dotswarm:dotswarm-designer`, `dotswarm:dotswarm-writer`). Claude Code cannot generate images, so it has no imager.
+`swarm_doctor` confirms everything, including which subagents are installed. On Claude Code, add the same repository as a marketplace and install the plugin:
+
+```
+/plugin marketplace add Druidia-Bot/DotSwarm
+/plugin install dotswarm@dotswarm
+```
+
+To update it later, run `claude plugin marketplace update dotswarm` and `claude plugin update dotswarm@dotswarm`, then restart Claude Code. There the designer and the writer load as plugin agents (`dotswarm:dotswarm-designer`, `dotswarm:dotswarm-writer`). Claude Code cannot generate images, so it has no imager.
 
 ## Updating
 
@@ -73,7 +80,7 @@ Then start a new Codex session (open sessions keep the old version) and ask it t
 | `swarm_result` | the Lead's report split into Summary, Changes, Verification, Unresolved, Handoff; `ledger.open` (warnings and failures nobody answered); `readFirst` (changed gates, scripts, config, schema, forms, auth); `git diff --stat`; for a swarm in a worktree, `git.patch` (one patch of everything the team changed) and `git.apply` (the command that applies it to your checkout); `ownerQuestions` (every question for the owner at an approval gate, numbered and complete); and writes `handoff.md` so the next stage can start in a fresh session |
 | `swarm_stop` | shut the runtime down; workspace changes stay. `remove_worktree: true` also deletes the swarm's worktree and branch once its patch is applied |
 | `swarm_resume` | continue a detached or finished swarm on the same worktree. With mode and design unchanged it reopens the Lead's own session: the Lead keeps its history and its board and starts its teammates again with their memory intact. Otherwise, or when the session cannot be reopened, a new Lead is seeded with the old board, the whole ledger, and the last report; `resumed` says which happened and why. A finished swarm that is still idle is stopped first; refuses a swarm another live server process still owns |
-| `swarm_list` | swarms known to this server, including detached ones and `owned-elsewhere` ones still running in another server process |
+| `swarm_list` | the most recent swarms (25 unless `limit` says otherwise), including detached ones and `owned-elsewhere` ones still running in another server process |
 | `swarm_setup`, `swarm_doctor` | install the runtime into the data directory; report health |
 
 The bundled `swarm` skill tells the coordinator how to use them: a brief swarm reads for it, it writes the creative and judgment work itself in few large turns, it hands off anything a spec and a command fully pin down, a verify swarm checks the result, and it starts each stage in a fresh session from `handoff.md`. It does not read what the swarm wrote; it reads the brief and the escalations. Set `design: true` for anything a person will look at: the team must render each screen with Playwright at 390x844 and 1440x900, view it with `read_image`, critique it, and iterate at least twice, keeping screenshots outside the repository.
@@ -97,7 +104,7 @@ A swarm is cheap and thorough, but it cannot generate images and its taste is we
 
 | Agent | Model | For |
 |---|---|---|
-| `dotswarm-designer` | `gpt-6.2-astra`, medium | visual direction, design systems, logo and brand, the first instance of each page or screen type, judging finished screens from their screenshots |
+| `dotswarm-designer` | `gpt-6.3-astra`, medium | visual direction, design systems, logo and brand, the first instance of each page or screen type, judging finished screens from their screenshots |
 | `dotswarm-imager` | `gpt-6-luna`, low | generating raster images from a written specification |
 | `dotswarm-writer` | `gpt-6.2-sol`, high | prose people read where voice and persuasion matter |
 

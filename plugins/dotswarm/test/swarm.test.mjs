@@ -468,3 +468,26 @@ test('owner questions come back complete, numbered, and only from this run', asy
   assert.ok(result.openQuestions.some((q) => q.includes('logo')));
   assert.match(fs.readFileSync(result.handoff, 'utf8'), /Questions for the owner[\s\S]*1\. Approval: Do you approve/);
 });
+
+test('old swarms on disk are not replayed at startup or by listing, only when one is asked for', async () => {
+  const { swarmsDir } = await import('../src/config.mjs');
+  const id = 'sw-990101000000-aaaa';
+  const dir = path.join(swarmsDir(), id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'spec.json'), JSON.stringify({ objective: 'An old job', workspace: os.tmpdir(), mode: 'build', model: 'deepseek-flash', maxAgents: 1 }));
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ phase: 'stopped', startedAt: '2026-01-01T00:00:00.000Z', endedAt: '2026-01-01T00:01:00.000Z' }));
+  fs.writeFileSync(path.join(dir, 'events.jsonl'), '');
+  fs.mkdirSync(path.join(swarmsDir(), 'not-a-swarm'), { recursive: true });
+
+  const manager = new SwarmManager();
+  assert.equal(manager.swarms.size, 0, 'nothing is read when the server starts');
+  const rows = manager.list({ limit: 200 });
+  assert.deepEqual(rows.find((r) => r.swarmId === id), { swarmId: id, phase: 'stopped', workspace: os.tmpdir(), elapsedSeconds: 60, objective: 'An old job' });
+  assert.equal(manager.swarms.size, 0, 'listing reads saved state, not logs');
+  assert.equal(manager.list({ limit: 1 }).length, 1);
+  assert.equal(manager.list({ limit: 1 })[0].swarmId, id, 'the newest swarm is kept when the list is cut');
+  assert.equal(manager.get(id).phase, 'stopped');
+  assert.equal(manager.swarms.size, 1);
+  assert.throws(() => manager.get('sw-000000000000-zzzz'), /unknown swarm .*most recent: .*sw-990101000000-aaaa/);
+  assert.throws(() => manager.get('../../etc'), /unknown swarm/);
+});

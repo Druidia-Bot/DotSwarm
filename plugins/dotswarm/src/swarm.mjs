@@ -82,6 +82,8 @@ const OWNER_STALE_MS = 4 * OWNER_HEARTBEAT_MS;
  * alive and its heartbeat recent, so a reused pid or a rebooted machine reads as gone. Our own
  * pid never counts: a swarm this process owns is already in its manager.
  */
+const SWARM_ID = /^sw-[A-Za-z0-9-]+$/;
+
 export function ownerAlive(owner, now = Date.now()) {
   const pid = Number(owner?.pid);
   if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
@@ -249,6 +251,27 @@ export class Swarm {
    * Rebuild a swarm from disk after the server process that owned it is gone.
    * It is read-only: status, inspect, and result work from the event log; steer and stop do not.
    */
+  /**
+   * One list row for a swarm on disk, from its spec and saved state alone. Replaying a log costs
+   * time in proportion to its size, and a machine keeps hundreds of them, so listing never does it.
+   */
+  static summaryFromDisk(id) {
+    const dir = path.join(swarmsDir(), id);
+    const spec = readJson(path.join(dir, 'spec.json'));
+    if (!spec) return null;
+    const saved = readJson(path.join(dir, 'state.json'), {});
+    const phase = saved.phase === 'stopped' || saved.phase === 'failed' ? saved.phase : ownerAlive(saved.owner) ? 'owned-elsewhere' : 'detached';
+    const ended = saved.endedAt ?? saved.savedAt;
+    const end = phase === 'owned-elsewhere' || !ended ? Date.now() : Date.parse(ended);
+    const branch = saved.branch ?? spec.branch;
+    return {
+      swarmId: id, phase, workspace: saved.workspace ?? spec.workspace, ...(branch ? { branch } : {}),
+      elapsedSeconds: saved.startedAt ? Math.round((end - Date.parse(saved.startedAt)) / 1000) : 0,
+      objective: String(spec.objective ?? '').slice(0, 120),
+      ...(spec.resume ? { resumedFrom: spec.resume.fromSwarmId } : {}),
+    };
+  }
+
   static fromDisk(id) {
     const dir = path.join(swarmsDir(), id);
     const spec = readJson(path.join(dir, 'spec.json'));
@@ -978,19 +1001,20 @@ export class SwarmManager {
     this.launch = launch;
     /** Optional DotBot connection; the server sets it once connectDotbot resolves. */
     this.dotbot = dotbot ?? null;
-    this.loadDetached();
   }
 
-  /** Register swarms left on disk by earlier server processes. */
-  loadDetached() {
-    let ids = [];
-    try { ids = fs.readdirSync(swarmsDir()).filter((d) => d.startsWith('sw-')); } catch { return; }
-    for (const id of ids) {
-      if (this.swarms.has(id)) continue;
-      try {
-        this.swarms.set(id, Swarm.fromDisk(id));
-      } catch { /* incomplete directory */ }
-    }
+  /** Ids of every swarm on disk, oldest first (an id starts with its start time). */
+  #idsOnDisk() {
+    try { return fs.readdirSync(swarmsDir()).filter((d) => SWARM_ID.test(d)).sort(); } catch { return []; }
+  }
+
+  /**
+   * Load one swarm an earlier server process left on disk. Nothing is loaded at startup: the
+   * host waits on this server's first reply, and replaying every old log would hold it up.
+   */
+  #load(id) {
+    if (this.swarms.has(id) || !SWARM_ID.test(String(id))) return;
+    try { this.swarms.set(id, Swarm.fromDisk(id)); } catch { /* unknown or incomplete directory */ }
   }
 
   normalizeSpec(input) {
@@ -1103,23 +1127,37 @@ export class SwarmManager {
   }
 
   get(id) {
-    if (!this.swarms.has(id)) this.loadDetached();
+    this.#load(id);
     this.#refresh(id);
     const swarm = this.swarms.get(id);
-    if (!swarm) throw new Error(`unknown swarm ${id}; known: ${[...this.swarms.keys()].join(', ') || 'none'}`);
+    if (!swarm) {
+      const recent = [...new Set([...this.#idsOnDisk(), ...this.swarms.keys()])].sort().slice(-5);
+      throw new Error(`unknown swarm ${id}; most recent: ${recent.join(', ') || 'none'}`);
+    }
     return swarm;
   }
 
-  list() {
-    this.loadDetached();
-    for (const id of this.swarms.keys()) this.#refresh(id);
-    return [...this.swarms.values()]
-      .sort((a, b) => a.id.localeCompare(b.id))
-      .map((s) => ({
-        swarmId: s.id, phase: s.phase, workspace: s.workspace, ...(s.branch ? { branch: s.branch } : {}),
-        elapsedSeconds: s.elapsedSeconds(), objective: s.spec.objective.slice(0, 120),
-        ...(s.spec.resume ? { resumedFrom: s.spec.resume.fromSwarmId } : {}),
-      }));
+  /**
+   * The most recent swarms, oldest first. Swarms this process runs are described from memory;
+   * every other one from its saved state, without replaying its log.
+   */
+  list({ limit = 25 } = {}) {
+    const ids = [...new Set([...this.#idsOnDisk(), ...this.swarms.keys()])].sort();
+    const rows = [];
+    for (const id of ids.slice(-Math.max(1, limit))) {
+      const s = this.swarms.get(id);
+      if (s && !s.detached) {
+        rows.push({
+          swarmId: s.id, phase: s.phase, workspace: s.workspace, ...(s.branch ? { branch: s.branch } : {}),
+          elapsedSeconds: s.elapsedSeconds(), objective: s.spec.objective.slice(0, 120),
+          ...(s.spec.resume ? { resumedFrom: s.spec.resume.fromSwarmId } : {}),
+        });
+      } else {
+        const row = Swarm.summaryFromDisk(id);
+        if (row) rows.push(row);
+      }
+    }
+    return rows;
   }
 
   async shutdownAll() {
