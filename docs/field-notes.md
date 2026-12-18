@@ -34,11 +34,13 @@ This is the part that surprised me most. The cheapest configuration was not a tr
 
 All of that came from DeepSeek teammates, not from the coordinating OpenAI model. The coordinator mostly relayed my decisions.
 
-## What made the difference
+## What made the difference in this run
 
-1. **The coordinator stays small.** A coordinator's cost is roughly turns times context, so it delegates everything and waits on a blocking status call instead of polling. An earlier configuration of mine, where a frontier model supervised a swarm turn by turn, cost more than doing the work directly (over $100 against $37 for the same later stage).
-2. **Written review rules.** Every reviewer gets the same standard verbatim: prove each failure, read the output as its real audience would, verify outside facts on name plus a second identifier, and test every check against bad input. A cheap model follows explicit rules well.
-3. **Fix in the work, not the rules.** The team's lead may relax a rule only with a recorded reason, and must rerun acceptance after the last edit.
+These were the instructions for the original experiment. The [current defaults](../README.md#how-much-work-to-delegate) let the Lead work alone and limit review to the task at hand.
+
+1. **The coordinator kept its context small.** A coordinator's cost is roughly turns times context, so it delegated everything and waited on a blocking status call instead of polling. An earlier configuration of mine, where a frontier model supervised a swarm turn by turn, cost more than doing the work directly (over $100 against $37 for the same later stage).
+2. **Written review rules.** Every reviewer was told to prove each failure, read the output as its real audience would, verify outside facts on name plus a second identifier, and test every check against bad input. A cheap model follows explicit rules well.
+3. **Strict handling of review findings.** The Lead had to record a reason before relaxing a rule and rerun acceptance checks after the last edit.
 
 ## Design and code: still being measured
 

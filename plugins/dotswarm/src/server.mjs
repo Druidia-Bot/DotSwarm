@@ -22,23 +22,23 @@ let codexAgents = true;
 const TOOLS = [
   {
     name: 'swarm_start',
-    description: 'Start a DeepSeek Flash agent team. Use mode brief to have the team read for you, build for mundane work a spec fully determines, and verify to check finished work without reading it yourself. Returns a swarm_id immediately; the team runs in the background. Give it your plan as 5 to 15 meaningful work units, not micro-steps: the team decomposes further itself. Provide the absolute workspace path.',
+    description: 'Start a background swarm in an absolute workspace and return its swarm_id. Give it the outcome and scope. One task is enough. The Lead can work alone or delegate independent work. Choose only the mode you need.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       required: ['objective', 'workspace'],
       properties: {
         objective: { type: 'string', description: 'What must be true when the swarm is done. One to three paragraphs.' },
-        plan: { type: 'string', description: 'Your work breakdown and approach. Numbered work units with dependencies and the files each is expected to touch.' },
-        acceptance_criteria: { type: 'array', items: { type: 'string' }, description: 'Concrete, checkable criteria, including the exact test or verification commands.' },
+        plan: { type: 'string', description: 'Optional approach, file scopes and dependencies for work that needs coordination.' },
+        acceptance_criteria: { type: 'array', items: { type: 'string' }, description: 'Observable outcomes and any required commands. Prefer existing checks.' },
         context: { type: 'string', description: 'Context packet: relevant repo facts, constraints, decisions already made, things not to touch. Not the conversation.' },
         workspace: { type: 'string', description: 'Absolute path of the checkout the team works in.' },
-        max_agents: { type: 'integer', minimum: 1, maximum: DEFAULTS.maxAgentsCap, description: `Teammate budget the Lead is told to stay within (default ${DEFAULTS.maxAgents}). The runtime does not enforce it; swarm_status reports teammatesOverBudget if the Lead exceeds it. Small tasks need 1 or 2.` },
-        roles: { type: 'array', items: { type: 'string' }, description: 'Optional role hints such as "explorer: ..." or "tester: ...".' },
+        max_agents: { type: 'integer', minimum: 1, maximum: DEFAULTS.maxAgentsCap, description: `Optional teammate ceiling, excluding the Lead (default ${DEFAULTS.maxAgents}). The Lead may use zero. Raise only for distinct assignments. The runtime reports excess teammates in swarm_status.teammatesOverBudget.` },
+        roles: { type: 'array', items: { type: 'string' }, description: 'Optional role hints for specific assignments. No roles are staffed by default.' },
         isolate: { type: 'boolean', description: 'Run in a fresh git worktree on branch swarm/<id> so the main checkout stays untouched. Default: true whenever the workspace is a git repository. Pass false to work directly in the checkout.' },
         permission_mode: { type: 'string', enum: DEFAULTS.permissionModes, description: `Runtime sandbox for the team (default ${DEFAULTS.permissionMode}). workspace-write confines writes to the workspace: on Windows npm install then needs your approval (its cache is outside the workspace) and tools that start child processes through cmd.exe, as many test runners and build tools do, are refused. Use danger-full-access for real build work and rely on the objective's boundaries; use read-only for exploration-only swarms. Outside danger-full-access a member that needs to step out of the sandbox asks you and waits: the request appears in openQuestions and you decide it with swarm_answer, one operation at a time.` },
-        design: { type: 'boolean', description: 'Set true whenever the work includes anything a person will look at. Requires screenshot-driven iteration on every screen (render with Playwright at mobile and desktop sizes, view with read_image, critique, improve, at least two rounds).' },
-        mode: { type: 'string', enum: DEFAULTS.modes, description: 'build (default): implement work you specified. brief: read the sources named in objective and context and write one condensed brief (result.brief.path) you read instead of the sources; nothing in the workspace changes. verify: run every acceptance command and standard check, fix mechanical defects in place, and escalate only judgment problems as open questions. refactor: resolve an audit list you supply. Brief and verify work in the checkout; build and refactor use a worktree in a git repo.' },
+        design: { type: 'boolean', description: 'Enable visual review for UI work. Render affected screens at mobile and desktop sizes, inspect screenshots and recheck after fixes.' },
+        mode: { type: 'string', enum: DEFAULTS.modes, description: 'build (default) implements and checks the requested change. brief condenses sources into result.brief without workspace edits. verify runs requested and relevant checks and fixes in-scope mechanical defects. refactor resolves a supplied audit list. Brief and verify run in place, build and refactor use a worktree in a git repo.' },
         brief_words: { type: 'integer', minimum: 1000, maximum: DEFAULTS.briefWordsCap, description: `Word budget for a brief swarm's brief (default ${DEFAULTS.briefWords}).` },
         model: { type: 'string', description: `Model for every team member (default ${DEFAULTS.model}, which also reads images).` },
         reasoning_effort: { type: 'string', enum: ['off', 'low', 'high', 'max'], description: 'DeepSeek reasoning effort for the team.' },
@@ -343,5 +343,5 @@ serveStdio({
   call,
   onInitialize,
   onClose: shutdown,
-  instructions: () => `DotSwarm runs DeepSeek Flash agent teams so your tokens go to judgment, not reading or routine work. Use mode brief to have the team read sources and return one brief, build for work a spec and a command fully determine, and verify to check finished work and fix mechanical defects. Write what users read or see and make the decisions yourself. Do not read what the swarm wrote: read the brief, openQuestions, ownerQuestions, and ledger.open. Answer an open question with swarm_answer; one marked blocking has a team member stopped on it. ${subagentNote()} Wait with swarm_status wait_ms 300000 to 600000; never poll. Call swarm_stop when you are finished with a swarm. If a tool says setup is needed, call swarm_setup, then swarm_doctor.${dotbot ? ' DotBot skills are available: while planning, call swarm_find_skills with your work units and pass the useful matches to swarm_start as skills.' : ''}`,
+  instructions: () => `DotSwarm delegates work to a Lead with optional teammates. Handle small jobs directly unless the user requests a swarm. Use brief for extensive reading, build to implement and verify a change, or verify for a separate check when useful. Keep scope narrow and reuse existing checks. Review the summary, openQuestions, ownerQuestions and ledger.open. Answer with swarm_answer, blocking questions first. ${subagentNote()} Wait with swarm_status wait_ms 300000 to 600000. Call swarm_stop when finished. If setup is needed, call swarm_setup, then swarm_doctor.${dotbot ? ' DotBot skills are available through swarm_find_skills. Pass useful matches to swarm_start as skills.' : ''}`,
 });

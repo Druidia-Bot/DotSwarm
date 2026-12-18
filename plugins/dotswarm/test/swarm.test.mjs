@@ -30,7 +30,7 @@ test('start, observe, steer, result, stop against the fake runtime', async (t) =
   });
   assert.match(swarm.id, /^sw-/);
   assert.ok(fs.existsSync(path.join(swarm.dir, 'lead-prompt.md')));
-  assert.match(fs.readFileSync(path.join(swarm.dir, 'lead-prompt.md'), 'utf8'), /Run this work as a team/);
+  assert.match(fs.readFileSync(path.join(swarm.dir, 'lead-prompt.md'), 'utf8'), /at most 2 teammates/);
 
   const deadline = Date.now() + 5000;
   while (swarm.phase !== 'idle' && Date.now() < deadline) await swarm.waitForChange(500);
@@ -340,6 +340,7 @@ test('spec validation', () => {
   assert.equal(manager.normalizeSpec({ objective: 'x', workspace: os.tmpdir(), permission_mode: 'read-only' }).permissionMode, 'read-only');
   assert.equal(manager.normalizeSpec({ objective: 'x', workspace: os.tmpdir(), permission_mode: 'bogus' }).permissionMode, 'danger-full-access');
   const plain = manager.normalizeSpec({ objective: 'x', workspace: os.tmpdir() });
+  assert.equal(plain.maxAgents, 1);
   assert.equal(plain.design, false);
   assert.equal(plain.mode, 'build');
   assert.equal(plain.model, 'deepseek-flash');
