@@ -28,11 +28,11 @@ export const DEFAULTS = Object.freeze({
   // Reads images natively, so design swarms need no separate model.
   model: 'deepseek-flash',
   // build: implement a spec. brief: read sources and condense them for the coordinator.
-  // verify: run every check and fix mechanical defects. refactor: resolve an audit list.
+  // verify: check the requested work and fix mechanical defects. refactor: resolve an audit list.
   modes: ['build', 'brief', 'verify', 'refactor'],
   briefWords: 12_000,
   briefWordsCap: 30_000,
-  maxAgents: 3,
+  maxAgents: 1,
   maxAgentsCap: 7,
   // workspace-write blocks spawning native toolchain binaries on Windows (esbuild, workerd).
   permissionMode: 'danger-full-access',

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildLeadPrompt, buildReattachPrompt, buildResumeSection, buildSteerPrompt, parseReport, suggestedRoles } from '../src/prompt.mjs';
+import { buildLeadPrompt, buildReattachPrompt, buildResumeSection, buildSteerPrompt, parseReport, WORKER_PROTOCOL } from '../src/prompt.mjs';
 
 test('design and refactor sections appear only when requested', () => {
   const base = { swarmId: 'sw-1', objective: 'Do X', maxAgents: 3, workspace: 'C:/ws' };
@@ -13,7 +13,8 @@ test('design and refactor sections appear only when requested', () => {
   assert.match(design, /390x844 and 1440x900/);
   assert.match(design, /C:\/work\/swarms\/sw-1\/screens/);
   assert.match(design, /read_image/);
-  assert.match(design, /designer: render, screenshot/);
+  assert.match(design, /Render the affected screens/);
+  assert.doesNotMatch(design, /add it as a devDependency|at least two rounds/i);
   const refactor = buildLeadPrompt({ ...base, mode: 'refactor' });
   assert.match(refactor, /REFACTOR MODE/);
   assert.match(refactor, /does not add features/);
@@ -33,16 +34,17 @@ test('resume section lists the old board, ledger size, and instruction', () => {
   assert.match(buildResumeSection({ fromSwarmId: 'x', tasks: [], findingsCount: 0 }), /had not created tasks/);
 });
 
-test('lead prompt explicitly requests Agent Teams and carries the protocol and report format', () => {
+test('Lead can work alone and has the team protocol for delegated work', () => {
   const text = buildLeadPrompt({
     swarmId: 'sw-1', objective: 'Do X', plan: '1. a\n2. b', acceptanceCriteria: ['tests pass'],
     context: 'do not touch db', maxAgents: 3, workspace: 'C:/ws', isolated: true,
   });
-  assert.match(text, /Run this work as a team/);
+  assert.match(text, /For one cohesive task, work alone/);
+  assert.match(text, /Skip the task board/);
   assert.match(text, /at most 3 teammates in total with the subagent tool/);
-  for (const tool of ['team_task_create', 'team_task_update', 'send_message', 'list_agents', 'wait_agent', 'interrupt_agent', 'ask_user_question']) assert.ok(text.includes(tool), `names ${tool}`);
+  for (const tool of ['subagent', 'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update', 'send_message', 'list_agents', 'wait_agent', 'interrupt_agent', 'ask_user_question']) assert.ok(text.includes(tool), `names ${tool}`);
   assert.doesNotMatch(text, /spawn_teammate|mailbox/, 'tools the harness no longer has are not named');
-  assert.match(text, /a task changing on the board does not wake you/);
+  assert.match(text, /a task changing on the board does not wake you/i);
   assert.match(text, /mcp__findings__record_finding/);
   assert.match(text, /## Handoff/);
   assert.match(text, /isolated git worktree/);
@@ -57,6 +59,7 @@ test('a reopened Lead is told only what changed', () => {
   assert.match(text, /^\[Coordinator steer\] RESUMING/);
   assert.match(text, /send_message, which starts it again with its memory intact/);
   assert.match(text, /budget is 4 teammates in total/);
+  assert.match(text, /Handle a small follow-up yourself/);
   assert.match(text, /finish the tests/);
   assert.match(text, /FINAL REPORT/);
   assert.doesNotMatch(buildReattachPrompt({ fromSwarmId: 'x', maxAgents: 1 }), /INSTRUCTION FOR THE RESUME/);
@@ -67,19 +70,29 @@ test('steer prompt is framed and report parsing splits headings', () => {
   const report = parseReport('preamble\n## Summary\nok\n## Changes\n- a\n## Verification\nran\n## Unresolved\nNone\n## Handoff\nreview');
   assert.deepEqual(report, { summary: 'ok', changes: '- a', verification: 'ran', unresolved: 'None', handoff: 'review' });
   assert.equal(parseReport('no headings'), null);
-  assert.equal(suggestedRoles(2).length, 2);
 });
 
-test('every multi-agent swarm gets a reviewer and the review standard', () => {
-  assert.match(suggestedRoles(2)[1], /^reviewer:/);
-  assert.match(suggestedRoles(3, { design: true })[2], /^designer:/);
-  const prompt = buildLeadPrompt({ swarmId: 'sw-x', objective: 'Do it', maxAgents: 3, workspace: '/w', design: true });
-  for (const needle of ['REVIEW STANDARD', 'QUALITY BAR', 'exits nonzero when it blocks', 'document.fonts.ready', 'fixed in the work by default', 'After the last edit of any kind', 'scope owner', 'cannot generate raster images']) {
+test('a larger budget never implies a roster, and explicit role hints still work', () => {
+  const spec = { swarmId: 'sw-x', objective: 'Do it', maxAgents: 7, workspace: '/w' };
+  for (const mode of ['build', 'verify', 'refactor', 'brief']) {
+    const prompt = buildLeadPrompt({ ...spec, mode });
+    assert.doesNotMatch(prompt, /SUGGESTED TEAMMATE ROLES|ROLE HINTS|reviewer:|tester:|brief-checker:/);
+  }
+  const prompt = buildLeadPrompt({ ...spec, roles: ['reviewer: review the import diff'] });
+  assert.match(prompt, /- reviewer: review the import diff/);
+});
+
+test('Lead and workers limit scope while retaining verification and owner decisions', () => {
+  const prompt = buildLeadPrompt({ swarmId: 'sw-x', objective: 'Rename the label', maxAgents: 1, workspace: '/w' });
+  assert.ok(prompt.includes(WORKER_PROTOCOL));
+  assert.match(WORKER_PROTOCOL, /smallest complete change/);
+  for (const needle of ['REVIEW STANDARD', 'QUALITY BAR', 'Use existing checks first', 'Warnings are advice', 'A clean review is a valid outcome', 'acceptance commands after the last edit', 'scope owner', 'cannot generate raster images']) {
     assert.ok(prompt.includes(needle), `lead prompt includes ${needle}`);
   }
+  assert.doesNotMatch(prompt, /fixed in the work by default|Check the checks|runs from npm scripts/);
 });
 
-test('brief and verify swarms get their own rules and roster', () => {
+test('brief and verify swarms get their own rules', () => {
   const brief = buildLeadPrompt({ swarmId: 'sw-b', objective: 'Brief the site build', maxAgents: 3, workspace: '/w', mode: 'brief', briefPath: '/d/brief.md', briefWords: 8000, notesDir: '/d/notes' });
   assert.match(brief, /BRIEF MODE/);
   assert.match(brief, /at most 8000 words/);
@@ -87,11 +100,11 @@ test('brief and verify swarms get their own rules and roster', () => {
   assert.match(brief, /Quote verbatim/);
   assert.match(brief, /web search, which costs nothing extra/);
   assert.doesNotMatch(brief, /QUALITY BAR/);
-  assert.match(suggestedRoles(3, { mode: 'brief' })[1], /^brief-checker:/);
 
   const verify = buildLeadPrompt({ swarmId: 'sw-v', objective: 'Verify the site', maxAgents: 3, workspace: '/w', mode: 'verify' });
   assert.match(verify, /VERIFY MODE/);
   assert.match(verify, /Never change judgment content/);
   assert.match(verify, /QUALITY BAR/);
-  assert.match(suggestedRoles(3, { mode: 'verify' })[0], /^checker:/);
+  assert.match(verify, /If the work passes, finish without edits/);
+  assert.match(verify, /existing project checks relevant to the work/);
 });

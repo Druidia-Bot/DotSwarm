@@ -26,7 +26,7 @@ async function smoke() {
   console.log(`workspace: ${workspace}`);
   const manager = new SwarmManager();
   const swarm = await manager.start({
-    objective: 'Create a file hello.txt containing the single line "hello from the swarm" and verify it exists with a shell command.',
+    objective: 'Test delegation. Create one task on the shared board and have one named teammate create hello.txt containing the single line "hello from the swarm". Verify it with a shell command.',
     acceptance_criteria: ['hello.txt exists in the workspace with exactly that line'],
     workspace,
     max_agents: 1,
