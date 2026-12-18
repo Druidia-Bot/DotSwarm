@@ -18,6 +18,35 @@ Give every change a reason in the request or a concrete failure. Reuse the proje
 
 For UI work that needs visual review, set `design: true`. The team inspects affected screens at mobile and desktop sizes, and checks them again after fixes. Use `result.screenshots` to judge the result or ask the designer for a verdict.
 
+## Many independent pieces: use a queue, not a bigger team
+
+When the work splits into pieces that do not need each other (the same change across twenty packages, thirty sources to brief, a list of unrelated fixes), do not raise `max_agents`. Call `swarm_queue_add` with one job per piece. Each job becomes one small swarm (isolated in its own worktree for build and refactor in a git repository; brief and verify jobs run in place by default), a few run at a time, and a job whose swarm dies is put back and retried.
+
+- Write each job so it stands alone: an isolated job's swarm cannot see the other jobs or their results, while jobs that run in place share the checkout. Put what every job shares (the pattern to copy, constraints, commands) in the queue's `context` and `acceptance_criteria`, and what is particular in the job.
+- Give each job its own files in `write_scopes`. Two jobs that edit the same file produce patches that conflict at merge. A file every job must touch (a shared index, a lockfile) is better left to you after the merge.
+- Pieces that depend on each other belong in one swarm, or in a second queue started after the first is merged.
+- By default every job is capped: `token_budget` and `max_minutes` have defaults, and a job that hits one is stopped and not retried. `concurrency` defaults to 4.
+
+Then call `swarm_queue_status` with `wait_ms` of 300000 to 600000 and `since_seq` set to the `latestSeq` of your previous call (pass `0` on the first call). It holds through routine progress and says why it woke:
+
+- `question`: `questions` lists the job, swarm id and finding id. Answer with `swarm_answer`, blocking ones first.
+- `job-failed`: a job used up its attempts, hit its limit, or was cancelled; its row under `finished` says why. Decide whether to add a corrected job, do it yourself, or leave it.
+- `provider-quota`: the DeepSeek account is out of balance. Tell the user; the queue holds its jobs at no cost for ten minutes, then twenty, then thirty if it recurs, and retries after each hold.
+- `drained`: nothing is pending or running. Read the `finished` rows (the latest 20; `finishedOmitted` counts any older), inspect any that list `unresolved` items, then call `swarm_queue_merge`.
+- `halted`, `stopped`, `driven-elsewhere`: nothing more will happen from this session until that changes. `timeout` means `wait_ms` passed; `job-finished` is a wake only with `wake_on: "any"`, when a job finishes while the queue still has work.
+
+`swarm_queue_merge` applies the patches to your checkout in job order and reports `applied` and `conflicts`. A conflicting patch changes nothing. Call it again with `redo_conflicts: true` and those jobs are redone on the checkout as it now stands; wait and merge once more. Then run the project's checks on the merged checkout yourself or with one verify swarm: each job verified only its own piece. Finish with `swarm_queue_stop`.
+
+After a restart, `swarm_queue_status` with no arguments lists the queues; calling it with a `queue_id` whose server is gone takes the queue over and its interrupted jobs are retried.
+
+## Limits and the halt
+
+A swarm with `token_budget` or `max_minutes` is stopped by DotSwarm when it reaches one, after the Lead was told at 80 percent to wrap up. Its status then has phase `stopped` and `stoppedBy` with the reason. Read `swarm_result` for what it finished; continue it with `swarm_resume` and a larger limit only if the remaining work is worth it.
+
+`swarm_start` is refused when the machine's runtime slots are all in use: stop swarms you are finished with, or queue the work.
+
+`swarm_halt` with `on: true` stops every swarm on the machine and lets nothing start. Use it when the user says to stop everything, or when spend or behaviour is plainly out of hand. Tell the user you did, and lift it with `on: false` only when they agree.
+
 ## Starting a swarm
 
 Call `swarm_start` with an `objective`, the absolute `workspace` and the mode you need. Include relevant constraints, confirmed facts, applicable commands and files to leave alone in `context` and `acceptance_criteria`. A single task needs no breakdown.
@@ -52,14 +81,14 @@ When a stage stops at an approval gate, `swarm_result.ownerQuestions` holds ever
 
 ## While a swarm runs
 
-Call `swarm_status` with `wait_ms` of 300000 to 600000 and `since_finding` set to the `latestId` from your previous call. It blocks until the swarm needs you and says why in `wake`: `plan`, `question`, `failure`, `warnings`, `tool-errors`, `idle`, `stopped`, `failed`, `detached`, `owned-elsewhere`, or `timeout`. Do not poll and do not sleep between calls. While you wait, do not write status messages to the user; say something only when a call returns with something to report.
+Call `swarm_status` with `wait_ms` of 300000 to 600000 and `since_finding` set to the `latestId` from your previous call. It blocks until the swarm needs you and says why in `wake`: `plan`, `question`, `failure`, `warnings`, `tool-errors`, `idle`, `stopped` (with `stoppedBy` when a limit or a halt stopped it), `failed`, `detached`, `owned-elsewhere`, or `timeout`. Do not poll and do not sleep between calls. While you wait, do not write status messages to the user; say something only when a call returns with something to report.
 
 - `plan`: check the plan against your intent once. This is the cheapest point to correct drift.
 - `question`: answer with `swarm_answer` and the question's finding id. An open question marked `blocking` was asked through the runtime and the member who asked is stopped until you answer, so answer it first: `selected` when it lists options, `text` otherwise. One that begins "Approval:" in a sandboxed swarm takes `decision` `allow` or `reject` for that one operation. Any other open question goes to the Lead as a steer, which `swarm_answer` does for you.
 - `failure` or `warnings` that change the plan: one `swarm_steer` with the decision.
 - `idle`: the Lead and every teammate have stopped. Call `swarm_result`.
 - `failed` with phase `idle`: the Lead's turn ended in a provider error, named in `error`. Fix the cause (a model or setting the provider rejects), then one `swarm_steer` retries; otherwise `swarm_stop`.
-- `teammatesOverBudget` in a status: the Lead spawned more teammates than `max_agents`. Steer it to finish with the teammates it has.
+- `teammatesOverBudget` in a status: the Lead created more teammates than `max_agents`. DotSwarm has already told it to create no more; steer only if it keeps going.
 - Two `timeout` wakes with no task movement: `swarm_inspect` `errors`, then steer or stop.
 
 Never edit files inside a running swarm's write scopes. Use `swarm_steer` for corrections and `swarm_task_add` for a distinct new assignment.

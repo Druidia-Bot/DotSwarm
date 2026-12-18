@@ -492,3 +492,255 @@ test('old swarms on disk are not replayed at startup or by listing, only when on
   assert.throws(() => manager.get('sw-000000000000-zzzz'), /unknown swarm .*most recent: .*sw-990101000000-aaaa/);
   assert.throws(() => manager.get('../../etc'), /unknown swarm/);
 });
+
+test('a token budget is enforced by stopping the runtime, after the Lead was told to wrap up', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const manager = new SwarmManager({ launch: fakeLaunch('normal') });
+  t.after(() => manager.shutdownAll());
+  assert.equal(manager.normalizeSpec({ objective: 'x', workspace }).tokenBudget, undefined, 'no cap unless one is asked for');
+  assert.equal(manager.normalizeSpec({ objective: 'x', workspace, token_budget: 0, max_minutes: 0 }).maxMinutes, undefined);
+
+  // The teammate's turn takes the team to 420 of 500 tokens, and the Lead's report to 1,000.
+  const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1, token_budget: 500, max_minutes: 30 });
+  const prompt = fs.readFileSync(path.join(swarm.dir, 'lead-prompt.md'), 'utf8');
+  assert.match(prompt, /LIMITS\nThis swarm is stopped at 500 tokens across all members \(prompt, cached prompt, and output\) or 30 minutes of work, whichever comes first\./);
+  assert.equal(await swarm.waitForAttention(5000), 'stopped');
+  assert.equal(swarm.phase, 'stopped');
+  assert.equal(swarm.limitHit.kind, 'tokens');
+  assert.equal(swarm.tokensUsed(), 1000);
+  const status = swarm.status();
+  assert.equal(status.stoppedBy, 'token budget reached: 1,000 of 500 tokens');
+  assert.deepEqual(status.cost.budget, { tokens: 500, usedPct: 200 });
+  const ledger = swarm.findings.readAll();
+  assert.deepEqual(ledger.map((f) => [f.author, f.type]), [['runtime', 'steer'], ['runtime', 'failure']]);
+  assert.match(ledger[0].message, /^LIMIT: token budget nearly used: 420 of 500 tokens\. The runtime stops this swarm at the limit\./);
+  assert.match(ledger[1].message, /^DotSwarm stopped this swarm: token budget reached: 1,000 of 500 tokens\..*swarm_resume continues it/);
+  const result = await swarm.result();
+  assert.equal(result.stoppedBy, status.stoppedBy);
+  assert.match(result.ledger.open[0], /token budget reached/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(swarm.dir, 'state.json'), 'utf8')).limitHit.kind, 'tokens', 'a later process sees why it stopped');
+  assert.equal(new SwarmManager().get(swarm.id).status().stoppedBy, status.stoppedBy);
+
+  // Resuming keeps the limit unless a new one is given; the count starts from zero.
+  const again = await manager.resume(swarm.id, { instruction: 'finish', tokenBudget: 5000 });
+  assert.deepEqual([again.spec.tokenBudget, again.spec.maxMinutes], [5000, 30]);
+  assert.match(fs.readFileSync(path.join(again.dir, 'lead-prompt.md'), 'utf8'), /This swarm is stopped at 5,000 tokens[^\n]*The count starts again from zero now\./);
+  assert.equal(await again.waitForAttention(5000), 'idle');
+  assert.equal(again.limitHit, null);
+  assert.deepEqual(again.status().cost.budget, { tokens: 5000, usedPct: 11.6 });
+  await again.stop();
+  const lifted = await manager.resume(again.id, { tokenBudget: 0, maxMinutes: 0 });
+  assert.deepEqual([lifted.spec.tokenBudget, lifted.spec.maxMinutes], [undefined, undefined]);
+});
+
+test('the time limit counts work, not waiting, and stops a swarm that runs past it', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const manager = new SwarmManager({ launch: fakeLaunch('slow-teammate') });
+  t.after(() => manager.shutdownAll());
+  const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1 });
+  // The fake team works for about 400 ms; a limit of 120 ms is long past when its last message arrives.
+  swarm.spec.maxMinutes = 0.002;
+  assert.equal(await swarm.waitForAttention(5000), 'stopped');
+  assert.equal(swarm.limitHit.kind, 'time');
+  assert.match(swarm.status().stoppedBy, /^time limit reached: 0 of 0\.002 minutes of work$/);
+
+  const idle = new SwarmManager({ launch: fakeLaunch('normal') });
+  t.after(() => idle.shutdownAll());
+  const done = await idle.start({ objective: 'x', workspace, max_agents: 1 });
+  assert.equal(await done.waitForAttention(5000), 'idle');
+  const worked = done.workedMs();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(done.workedMs(), worked, 'a finished swarm is not on the clock');
+});
+
+test('a Lead that goes over its teammate ceiling is told so by the runtime, once', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  // The fake Lead always creates one teammate; a ceiling of zero puts it over.
+  const manager = new SwarmManager({ launch: (context) => { context.swarm.spec.maxAgents = 0; return fakeLaunch('normal')(context); } });
+  t.after(() => manager.shutdownAll());
+  const swarm = await manager.start({ objective: 'x', workspace });
+  while (swarm.phase !== 'idle' || swarm.steerDelivery().read < 1) await swarm.waitForChange(500);
+  const steers = swarm.findings.readAll().filter((f) => f.type === 'steer');
+  assert.deepEqual(steers.map((f) => [f.author, f.message]), [['runtime', 'TEAMMATE CEILING: you have created 1 teammate and the ceiling is 0. Create no more. Finish with the ones you have.']]);
+  assert.deepEqual(swarm.status().teammatesOverBudget, { budget: 0, spawned: 1 });
+});
+
+test('the machine has a fixed number of runtime slots, and a halt stops everything and lets nothing start', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const control = await import('../src/control.mjs');
+  const manager = new SwarmManager({ launch: fakeLaunch('hold') });
+  t.after(async () => { await manager.shutdownAll(); control.clearHalt(); delete process.env.DOTSWARM_MAX_SWARMS; });
+  assert.deepEqual(control.liveSlots(), [], 'earlier swarms gave their slots back');
+
+  process.env.DOTSWARM_MAX_SWARMS = '2';
+  const first = await manager.start({ objective: 'a', workspace });
+  const second = await manager.start({ objective: 'b', workspace });
+  assert.deepEqual(control.liveSlots(), [first.id, second.id].sort());
+  await assert.rejects(manager.start({ objective: 'c', workspace }), (error) => {
+    assert.equal(error.code, 'SLOTS_FULL');
+    assert.match(error.message, /^2 swarm runtimes are already open on this machine and the limit is 2\. Wait for one to finish, or stop one\. To run many jobs, queue them with swarm_queue_add/);
+    return true;
+  });
+  assert.equal(manager.swarms.size, 2, 'a refused start leaves no swarm behind');
+  await second.stop();
+  const third = await manager.start({ objective: 'c', workspace });
+  assert.deepEqual(control.liveSlots(), [first.id, third.id].sort(), 'a stopped swarm frees its slot');
+
+  // The halt: both running swarms stop, and nothing starts or resumes until it is lifted.
+  const { halt, stopped } = await manager.haltAll('spend is out of hand');
+  assert.deepEqual(stopped.sort(), [first.id, third.id].sort());
+  assert.deepEqual([first.phase, first.limitHit.kind, third.phase], ['stopped', 'halt', 'stopped']);
+  assert.equal(first.status().stoppedBy, 'DotSwarm was halted: spend is out of hand');
+  assert.match(first.findings.readAll().at(-1).message, /Nothing starts until the halt is lifted\./);
+  assert.deepEqual(control.liveSlots(), []);
+  await assert.rejects(manager.start({ objective: 'd', workspace }), new RegExp(`DotSwarm is halted \\(spend is out of hand\\) since ${halt.since}`));
+  await assert.rejects(manager.resume(first.id), (error) => error.code === 'HALTED');
+  control.clearHalt();
+  const resumed = await manager.resume(first.id, { instruction: 'carry on' });
+  assert.equal(resumed.limitHit, null);
+  assert.equal(await resumed.waitForAttention(5000), 'idle');
+
+  // A halt set by another process is seen by a running swarm on its own check, within seconds.
+  const fourth = await manager.start({ objective: 'e', workspace });
+  control.setHalt('from another session');
+  assert.equal(await fourth.waitForAttention(9000), 'stopped');
+  assert.equal(fourth.status().stoppedBy, 'DotSwarm was halted: from another session');
+});
+
+test('a steer in flight when a limit stops the swarm does not revive it or mark it failed', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const manager = new SwarmManager({ launch: fakeLaunch('normal') });
+  t.after(() => manager.shutdownAll());
+  const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1, token_budget: 500 });
+  assert.equal(await swarm.waitForAttention(5000), 'stopped');
+  // The warning steer's prompt was acknowledged after the stop began; the runtime exits shortly after.
+  const deadline = Date.now() + 5000;
+  while (!swarm.client.exited && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(swarm.phase, 'stopped', 'the exit handler must not turn a limit-stopped swarm into a failure');
+  assert.equal(swarm.error, null);
+  assert.equal(swarm.limitHit.kind, 'tokens');
+});
+
+test('time waiting on a question does not count toward the time limit', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const manager = new SwarmManager({ launch: fakeLaunch('ask') });
+  t.after(() => manager.shutdownAll());
+  const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1 });
+  swarm.spec.maxMinutes = 0.005; // 300 ms of work; the wait below is a second
+  assert.equal(await swarm.waitForAttention(5000), 'question');
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  await swarm.answer('F-001', { selected: ['Postgres'] });
+  await swarm.answer('F-002', { text: 'Atlas' });
+  assert.equal(await swarm.waitForAttention(5000), 'idle');
+  assert.equal(swarm.limitHit, null, 'the wait on the coordinator was not work');
+  assert.equal(swarm.status().reportReady, true);
+});
+
+test('a finished swarm does not keep accumulating work time while it sits idle', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const manager = new SwarmManager({ launch: fakeLaunch('normal') });
+  t.after(() => manager.shutdownAll());
+  const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1 });
+  assert.equal(await swarm.waitForAttention(5000), 'idle');
+  const idleAt = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  const worked = swarm.workedMs();
+  assert.ok(worked <= idleAt - Date.parse(swarm.startedAt) + 20, `workedMs ${worked} counts idle time`);
+});
+
+test('a halt during startup stops the swarm and fails the start, and a shutdown during startup launches nothing', async (t) => {
+  const repo = tempGitRepo();
+  const control = await import('../src/control.mjs');
+  const manager = new SwarmManager({ launch: fakeLaunch('normal') });
+  t.after(async () => { await manager.shutdownAll(); control.clearHalt(); });
+
+  // The halt arrives while the worktree is still being created, before any runtime is launched.
+  const starting = manager.start({ objective: 'x', workspace: repo });
+  const halted = assert.rejects(starting, (error) => error.code === 'HALTED');
+  const { stopped } = await manager.haltAll('halted while starting');
+  await halted;
+  assert.equal(stopped.length, 1);
+  const swarm = manager.swarms.get(stopped[0]);
+  assert.equal(swarm.phase, 'stopped');
+  assert.equal(swarm.limitHit.kind, 'halt');
+  assert.equal(swarm.error, null);
+  assert.deepEqual(control.liveSlots(), [], 'the slot was given back');
+  control.clearHalt();
+
+  // A coordinator shutdown racing the start must not launch a runtime after it returns.
+  const closing = new SwarmManager({ launch: fakeLaunch('normal') });
+  t.after(() => closing.shutdownAll());
+  const pending = closing.start({ objective: 'y', workspace: repo });
+  const rejected = assert.rejects(pending);
+  await closing.shutdownAll();
+  await rejected;
+  const refused = [...closing.swarms.values()][0];
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(refused.phase, 'stopped');
+  assert.equal(refused.error, null);
+  assert.equal(refused.alive, false, 'no runtime was launched after shutdown');
+  assert.equal(refused.client, null);
+});
+
+test('a halt arriving just before the start prompt is acknowledged still stops the start', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const control = await import('../src/control.mjs');
+  let release;
+  const manager = new SwarmManager({ launch: (context) => {
+    const client = fakeLaunch('normal')(context);
+    const prompt = client.prompt.bind(client);
+    let first = true;
+    client.prompt = async (sessionId, text) => {
+      const messageId = await prompt(sessionId, text);
+      if (!first) return messageId;
+      first = false;
+      await new Promise((resolve) => { release = resolve; });
+      return messageId;
+    };
+    return client;
+  }});
+  t.after(async () => { await manager.shutdownAll(); control.clearHalt(); });
+  const starting = manager.start({ objective: 'x', workspace });
+  const halted = assert.rejects(starting, (error) => error.code === 'HALTED');
+  const deadline = Date.now() + 5000;
+  while (!release && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  const swarm = manager.swarms.get([...manager.swarms.keys()][0]);
+  assert.equal(swarm.phase, 'starting');
+  const { stopped } = await manager.haltAll('halted before prompt ack');
+  assert.deepEqual(stopped, [swarm.id]);
+  release();
+  await halted;
+  assert.equal(swarm.phase, 'stopped', 'the start tail must not revive a halted swarm');
+  assert.equal(swarm.error, null);
+  assert.equal(swarm.limitHit.kind, 'halt');
+  assert.equal(swarm.alive, false);
+});
+
+test('a limit that is reached is not preceded by a warning steer when another limit is also nearly used', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const manager = new SwarmManager({ launch: fakeLaunch('normal') });
+  t.after(() => manager.shutdownAll());
+  const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1, token_budget: 500 });
+  swarm.workedMs(); // the 420-token teammate message is the first check, about 20 ms later
+  swarm.spec.maxMinutes = 0.0001;
+  assert.equal(await swarm.waitForAttention(5000), 'stopped');
+  assert.equal(swarm.limitHit.kind, 'time');
+  assert.deepEqual(swarm.findings.readAll().filter((f) => f.type === 'steer'), [], 'the swarm was stopped, not told to wrap up');
+});
+
+test('a start that fails before launching its runtime gives its slot back', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-home-'));
+  const previousHome = process.env.DOTSWARM_HOME;
+  process.env.DOTSWARM_HOME = home;
+  const control = await import('../src/control.mjs');
+  try {
+    // The swarm directory cannot be created, so the failure happens after #admit took a slot.
+    fs.writeFileSync(path.join(home, 'swarms'), 'not a directory');
+    const manager = new SwarmManager({ launch: fakeLaunch('normal') });
+    await assert.rejects(manager.start({ objective: 'x', workspace: os.tmpdir() }), /ENOTDIR|not a directory/i);
+    assert.deepEqual(control.liveSlots(), [], 'the refused start released its slot');
+  } finally {
+    process.env.DOTSWARM_HOME = previousHome;
+  }
+});

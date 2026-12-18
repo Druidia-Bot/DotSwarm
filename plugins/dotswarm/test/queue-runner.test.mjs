@@ -1,0 +1,454 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+process.env.DOTSWARM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-test-'));
+for (const name of ['DOTSWARM_MAX_SWARMS', 'DOTSWARM_TOKEN_BUDGET', 'DOTSWARM_MAX_MINUTES']) delete process.env[name];
+const { SwarmManager } = await import('../src/swarm.mjs');
+const { DshClient } = await import('../src/dsh-client.mjs');
+const { QueueManager, normalizeQueue } = await import('../src/queue-runner.mjs');
+const { JobQueue } = await import('../src/queue.mjs');
+const control = await import('../src/control.mjs');
+const { LIMITS, queuesDir } = await import('../src/config.mjs');
+const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-dsh.mjs');
+
+/** A launch that runs the fake runtime in the mode `pick(n)` gives for the nth runtime started. */
+const launcher = (pick) => {
+  let started = 0;
+  return ({ swarm, patchFile }) => new DshClient({
+    command: process.execPath, args: [fake, '--profile', 'swarm', '--patch', patchFile], cwd: swarm.workspace,
+    env: { ...process.env, FAKE_DSH_MODE: pick(++started) }, initializeTimeoutMs: 10_000, requestTimeoutMs: 5000,
+  });
+};
+
+function fleet(t, pick = () => 'normal', options = {}) {
+  const swarms = new SwarmManager({ launch: launcher(pick) });
+  const queues = new QueueManager(swarms, { tickMs: 100, retryDelayMs: 20, ...options });
+  t.after(async () => {
+    queues.shutdownAll();
+    await swarms.shutdownAll();
+    control.clearHalt();
+    control.clearProviderHold();
+  });
+  return { swarms, queues };
+}
+
+function tempGitRepo() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-repo-'));
+  const run = (args) => execFileSync('git', args, { cwd: dir, windowsHide: true, stdio: 'pipe' }).toString();
+  run(['init', '-q']);
+  run(['config', 'user.email', 't@example.com']);
+  run(['config', 'user.name', 'test']);
+  fs.writeFileSync(path.join(dir, 'README.md'), '# repo\n');
+  run(['add', '.']);
+  run(['commit', '-q', '-m', 'init']);
+  return { dir, run };
+}
+
+const job = (runner, id) => runner.queue.read().jobs.find((j) => j.id === id);
+const read = (dir, file) => fs.readFileSync(path.join(dir, file), 'utf8').replace(/\r\n/g, '\n');
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function until(check, ms = 10_000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (check()) return true;
+    await sleep(20);
+  }
+  return false;
+}
+
+test('a queue fans jobs out to swarms a few at a time and merges their patches into one checkout', async (t) => {
+  const { dir, run } = tempGitRepo();
+  const { swarms, queues } = fleet(t);
+  const { runner, jobIds } = queues.create({
+    workspace: dir, concurrency: 2, context: 'Follow the pattern in README.md.', acceptance_criteria: ['the file exists'],
+    jobs: [1, 2, 3, 4, 5].map((n) => ({ objective: `FAKE_WRITE pages/p${n}.txt page-${n}`, write_scopes: [`pages/p${n}.txt`], acceptance_criteria: [`p${n} is right`] })),
+  });
+  assert.deepEqual(jobIds, ['j-001', 'j-002', 'j-003', 'j-004', 'j-005']);
+  let peak = 0;
+  runner.on('change', () => { peak = Math.max(peak, runner.running.size); });
+
+  assert.equal(await runner.waitForAttention(30_000), 'drained');
+  assert.equal(peak, 2, 'never more than the queue\'s concurrency at once');
+  const status = runner.status({ sinceSeq: 0 });
+  assert.equal(status.state, 'drained');
+  assert.deepEqual(status.counts, { pending: 0, running: 0, done: 5, failed: 0, cancelled: 0 });
+  assert.deepEqual([status.running, status.questions, status.latestSeq, status.unmerged], [[], [], 5, 5]);
+  assert.equal(status.finished.length, 5);
+  const row = status.finished.find((r) => r.job === 'j-003');
+  assert.deepEqual([row.state, row.title, row.summary, row.changedFiles], ['done', 'FAKE_WRITE pages/p3.txt page-3', 'All done.', 1]);
+  assert.equal(status.cost.tokens.input, 5 * 600, 'what every job spent adds up');
+  assert.deepEqual(runner.status({ sinceSeq: 5 }).finished, [], 'a finished job is reported once');
+  assert.equal(runner.status().finished.length, 5);
+
+  // Each job ran as its own swarm in its own worktree, briefed as one of several, and was stopped when done.
+  const first = swarms.get(job(runner, 'j-001').result.swarmId);
+  assert.equal(first.phase, 'stopped');
+  assert.equal(first.status().job, `${runner.queue.id}/j-001`);
+  assert.match(first.branch, /^swarm\/sw-/);
+  const prompt = fs.readFileSync(path.join(first.dir, 'lead-prompt.md'), 'utf8');
+  assert.match(prompt, new RegExp(`PARALLEL JOB\\nThis swarm is job j-001 of queue ${runner.queue.id}`));
+  assert.match(prompt, /Write only inside: pages\/p1\.txt\./);
+  assert.match(prompt, /LIMITS\nThis swarm is stopped at 200,000,000 tokens[^\n]* or 120 minutes of work/);
+  assert.match(prompt, /- the file exists\n- p1 is right/);
+  assert.match(prompt, /Follow the pattern in README\.md\./);
+  assert.deepEqual(control.liveSlots(), [], 'no runtime is left open');
+  assert.ok(!fs.existsSync(path.join(dir, 'pages')), 'the checkout is untouched until the merge');
+
+  const merged = await runner.merge();
+  assert.deepEqual(merged, { applied: jobIds, conflicts: [], nothingToApply: [] });
+  for (const n of [1, 2, 3, 4, 5]) assert.equal(read(dir, `pages/p${n}.txt`), `page-${n}\n`);
+  assert.equal(run(['branch', '--list', 'swarm/*']).trim(), '', 'applied jobs leave no worktree or branch behind');
+  assert.equal(run(['log', '--oneline']).trim().split('\n').length, 1, 'nothing was committed');
+  assert.equal(runner.status().unmerged, 0);
+  assert.deepEqual(await runner.merge(), { applied: [], conflicts: [], nothingToApply: [] }, 'merging twice applies nothing twice');
+
+  // More jobs can join, and the queue can be closed.
+  assert.deepEqual(queues.add(runner.queue.id, [{ objective: 'FAKE_WRITE pages/p6.txt page-6' }]).jobIds, ['j-006']);
+  assert.equal(await runner.waitForAttention(30_000, { sinceSeq: 5 }), 'drained');
+  const stopped = await runner.stop({ removeWorktrees: 'all' });
+  assert.deepEqual([stopped.state, stopped.counts.done, stopped.worktreesClearedForJobs], ['stopped', 6, 6]);
+  assert.equal(run(['branch', '--list', 'swarm/*']).trim(), '');
+  assert.throws(() => queues.add(runner.queue.id, [{ objective: 'late' }]), /is stopped/);
+  assert.deepEqual(queues.list()[0].state, 'stopped');
+});
+
+test('a patch that no longer fits leaves the checkout alone, and the job is redone on top of what was merged', async (t) => {
+  const { dir } = tempGitRepo();
+  const { queues } = fleet(t);
+  const { runner } = queues.create({ workspace: dir, jobs: [{ objective: 'FAKE_WRITE shared.txt from-a' }, { objective: 'FAKE_WRITE shared.txt from-b' }] });
+  assert.equal(await runner.waitForAttention(30_000), 'drained');
+
+  const merged = await runner.merge();
+  assert.deepEqual(merged.applied, ['j-001']);
+  assert.deepEqual(merged.conflicts.map((c) => [c.job, c.status]), [['j-002', 'conflict']]);
+  assert.match(merged.conflicts[0].detail, /shared\.txt/);
+  assert.match(merged.hint, /redo_conflicts true/);
+  assert.equal(read(dir, 'shared.txt'), 'from-a\n', 'the patch that did not fit changed nothing');
+  assert.equal(runner.status().unmerged, 1);
+
+  // Redo: the job starts over in a fresh worktree cut from the checkout as merged.
+  const before = job(runner, 'j-002').result.swarmId;
+  const again = await runner.merge({ redoConflicts: true });
+  assert.deepEqual(again.redone, ['j-002']);
+  assert.equal(await runner.waitForAttention(30_000, { sinceSeq: runner.status().latestSeq }), 'drained');
+  const redone = job(runner, 'j-002');
+  assert.notEqual(redone.result.swarmId, before);
+  assert.deepEqual(redone.superseded, [before]);
+  assert.deepEqual((await runner.merge()).applied, ['j-002']);
+  assert.equal(read(dir, 'shared.txt'), 'from-b\n');
+});
+
+test('a job whose swarm dies is put back and continued in its worktree; one that keeps dying fails for good', async (t) => {
+  const { dir } = tempGitRepo();
+  // The first runtime crashes mid-turn and the second never boots; the rest are healthy.
+  const { swarms, queues } = fleet(t, (n) => (n === 1 ? 'die-mid-turn' : 'normal'));
+  const { runner } = queues.create({ workspace: dir, concurrency: 1, jobs: [{ objective: 'FAKE_WRITE a.txt a' }] });
+  assert.equal(await runner.waitForAttention(30_000), 'drained');
+  const done = job(runner, 'j-001');
+  assert.deepEqual([done.state, done.attempts, done.swarms.length], ['done', 2, 2]);
+  const [crashed, continued] = done.swarms.map((id) => swarms.get(id));
+  assert.equal(crashed.phase, 'failed');
+  assert.match(crashed.error, /runtime exited \(code 7\)/);
+  assert.deepEqual(continued.resumed, { kind: 'reattached' }, 'the retry reopened the same Lead session');
+  assert.equal(continued.workspace, crashed.workspace, 'in the same worktree, so the work on disk is kept');
+  assert.match(fs.readFileSync(path.join(continued.dir, 'lead-prompt.md'), 'utf8'), /An earlier attempt at this job stopped before it finished \(runtime exited/);
+  assert.deepEqual((await runner.merge()).applied, ['j-001']);
+
+  const { queues: doomed } = fleet(t, () => 'exit-early');
+  const { runner: failing } = doomed.create({ workspace: dir, max_attempts: 2, jobs: [{ objective: 'never boots' }, { objective: 'FAKE_WRITE b.txt b' }] });
+  assert.equal(await failing.waitForAttention(30_000, { sinceSeq: 0 }), 'job-failed');
+  assert.equal(await failing.waitForAttention(30_000, { sinceSeq: 0 }), 'job-failed', 'it keeps saying so until the cursor moves past it');
+  while (failing.status().state !== 'drained') await failing.waitForAttention(30_000, { sinceSeq: failing.status().latestSeq });
+  const status = failing.status({ sinceSeq: 0 });
+  assert.deepEqual(status.counts, { pending: 0, running: 0, done: 0, failed: 2, cancelled: 0 });
+  assert.deepEqual(status.failedJobs, ['j-001', 'j-002']);
+  assert.deepEqual([status.finished[0].state, status.finished[0].attempts], ['failed', 2]);
+  assert.match(status.finished[0].error, /boot failure/);
+  assert.deepEqual(control.liveSlots(), []);
+});
+
+test('a Lead that stops without its report is sent back to finish, and a job over its token limit is not retried', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
+  const { queues } = fleet(t, (n) => (n === 1 ? 'no-report' : 'normal'));
+  const { runner } = queues.create({ workspace, concurrency: 1, jobs: [{ objective: 'x' }] });
+  assert.equal(await runner.waitForAttention(30_000), 'drained');
+  const done = job(runner, 'j-001');
+  assert.deepEqual([done.state, done.attempts, done.result.summary], ['done', 2, 'Steered and done.']);
+  assert.deepEqual((await runner.merge()).nothingToApply, ['j-001'], 'a job that ran in place has nothing to merge');
+
+  const { swarms, queues: capped } = fleet(t);
+  const { runner: tight } = capped.create({ workspace, max_attempts: 3, token_budget: 500, jobs: [{ objective: 'spends too much' }] });
+  assert.equal(tight.queue.read().settings.tokenBudget, 500);
+  assert.equal(await tight.waitForAttention(30_000, { sinceSeq: 0 }), 'job-failed', 'a queue whose last job failed says so before it says drained');
+  assert.equal(await tight.waitForAttention(30_000, { sinceSeq: tight.status().latestSeq }), 'drained');
+  assert.deepEqual(tight.status().failedJobs, ['j-001']);
+  const failed = job(tight, 'j-001');
+  assert.deepEqual([failed.state, failed.attempts], ['failed', 1]);
+  assert.match(failed.lastError, /token budget reached: 1,000 of 500 tokens/);
+  assert.equal(failed.tokens.input + failed.tokens.output + failed.tokens.cacheRead, 1000, 'what it spent is on the record');
+  assert.equal(swarms.get(failed.swarms[0]).limitHit.kind, 'tokens');
+});
+
+test('an empty balance pauses the queue instead of burning its jobs\' attempts', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
+  const { queues } = fleet(t, () => 'quota');
+  const { runner } = queues.create({ workspace, concurrency: 2, jobs: [{ objective: 'a' }, { objective: 'b' }, { objective: 'c' }] });
+  assert.equal(await runner.waitForAttention(30_000), 'provider-quota');
+  // Let the swarms that had already started come back.
+  while (runner.running.size) await new Promise((resolve) => runner.once('change', resolve));
+  const status = runner.status();
+  assert.equal(status.state, 'running');
+  assert.deepEqual(status.counts, { pending: 3, running: 0, done: 0, failed: 0, cancelled: 0 });
+  assert.match(status.providerHold, /^The DeepSeek account is out of balance: no job starts before /);
+  const jobs = runner.queue.read().jobs;
+  for (const j of jobs) assert.equal(j.attempts, 0, 'the provider being empty is not the job\'s failure');
+  for (const j of jobs.slice(0, 2)) assert.match(j.lastError, /Insufficient Balance \(QUOTA, 402/);
+  assert.equal(jobs[2].swarms.length, 0, 'the third never started');
+  assert.equal(control.providerHold().kind, 'quota');
+  runner.kick();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(runner.running.size, 0, 'nothing starts while the hold is on');
+  assert.equal((await runner.stop()).counts.cancelled, 3);
+});
+
+test('a rate limit one swarm reports slows every queue down', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
+  const { queues } = fleet(t, () => 'rate-limit');
+  const { runner } = queues.create({ workspace, concurrency: 4, jobs: [{ objective: 'a' }] });
+  assert.equal(await runner.waitForAttention(30_000), 'drained', 'the harness retried and the job finished');
+  const hold = control.providerHold();
+  assert.deepEqual([hold.kind, hold.level], ['rate-limit', 1]);
+  assert.equal(control.throttled(4, hold), 2);
+  assert.match(runner.status().providerHold, /^DeepSeek is rate limiting: .* at 2 at a time/);
+});
+
+test('a queue whose server process died is taken over: its interrupted jobs go back in and finish', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
+  // As the dead process left it: one job leased by a driver that no longer exists, one not started.
+  const queue = JobQueue.create({ workspace, ...normalizeQueue({ workspace }) });
+  queue.add([{ objective: 'was running' }, { objective: 'not started' }]);
+  queue.lease('99999999:dead', { limit: 1 });
+  const data = queue.read();
+  data.driver = { owner: '99999999:dead', pid: 2 ** 22 + 7, heartbeatAt: new Date().toISOString() };
+  fs.writeFileSync(queue.file, JSON.stringify(data));
+
+  const { queues } = fleet(t);
+  assert.match(queues.list().find((q) => q.queueId === queue.id).state, /^not running/);
+  const runner = queues.get(queue.id);
+  assert.equal(runner.readOnly, false);
+  assert.equal(queues.get(queue.id), runner, 'one runner per queue');
+  assert.equal(await runner.waitForAttention(30_000), 'drained');
+  const jobs = runner.queue.read().jobs;
+  assert.deepEqual(jobs.map((j) => [j.state, j.attempts]), [['done', 2], ['done', 1]], 'the interrupted attempt counted');
+  assert.equal(runner.queue.read().driver.owner, runner.owner);
+
+  // A queue another live server process drives is read from here, not run.
+  const elsewhere = JobQueue.create({ workspace, ...normalizeQueue({ workspace }) });
+  elsewhere.add([{ objective: 'theirs' }]);
+  const theirs = elsewhere.read();
+  theirs.driver = { owner: `${process.ppid}:live`, pid: process.ppid, heartbeatAt: new Date().toISOString() };
+  fs.writeFileSync(elsewhere.file, JSON.stringify(theirs));
+  const watching = queues.get(elsewhere.id);
+  assert.equal(watching.readOnly, true);
+  assert.equal(watching.status().state, 'driven-elsewhere');
+  assert.match(watching.status().drivenElsewhere, new RegExp(`pid ${process.ppid}`));
+  await assert.rejects(watching.merge(), /run by another DotSwarm server process/);
+  await assert.rejects(watching.stop(), /run by another DotSwarm server process/);
+  assert.equal(elsewhere.read().jobs[0].state, 'pending', 'and its jobs are left to that process');
+  assert.throws(() => queues.get('q-000000000000-nope'), /unknown queue q-000000000000-nope; most recent: /);
+  assert.ok(fs.existsSync(path.join(queuesDir(), queue.id, 'queue.json')));
+});
+
+test('a halt stops every running job at no cost in attempts, and the queue carries on when it is lifted', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
+  const { swarms, queues } = fleet(t, () => 'hold');
+  const { runner } = queues.create({ workspace, concurrency: 2, jobs: [{ objective: 'a' }, { objective: 'b' }, { objective: 'c' }] });
+  while ([...runner.running.values()].filter((run) => run.swarm).length < 2) await new Promise((resolve) => runner.once('change', resolve));
+  assert.deepEqual(runner.status().running.map((r) => [r.job, r.phase, r.attempt]), [['j-001', 'running', 1], ['j-002', 'running', 1]]);
+
+  const { stopped } = await swarms.haltAll('spend is out of hand');
+  assert.equal(stopped.length, 2);
+  assert.equal(await runner.waitForAttention(30_000), 'halted');
+  while (runner.running.size) await new Promise((resolve) => runner.once('change', resolve));
+  const halted = runner.status();
+  assert.deepEqual([halted.state, halted.counts.pending], ['halted', 3]);
+  assert.match(halted.halted, /DotSwarm is halted \(spend is out of hand\)/);
+  for (const j of runner.queue.read().jobs) assert.equal(j.attempts, 0);
+  await assert.rejects(swarms.start({ objective: 'x', workspace }), /DotSwarm is halted \(spend is out of hand\)/);
+  assert.deepEqual(control.liveSlots(), []);
+
+  control.clearHalt();
+  runner.kick();
+  while ([...runner.running.values()].filter((run) => run.swarm).length < 2) await new Promise((resolve) => runner.once('change', resolve));
+  assert.equal(runner.status().state, 'running');
+  // The interrupted jobs continue the sessions they had.
+  assert.ok(runner.status().running.every((r) => swarms.get(r.swarmId).spec.resume), 'each continues its earlier attempt');
+  const closed = await runner.stop();
+  assert.deepEqual(closed.stoppedJobs, ['j-001', 'j-002']);
+  assert.deepEqual(closed.counts, { pending: 0, running: 0, done: 0, failed: 0, cancelled: 3 });
+});
+
+test('a job whose result cannot be collected still stops its swarm and releases the machine slot', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
+  const { swarms, queues } = fleet(t);
+  const { runner } = queues.create({ workspace, concurrency: 1, max_attempts: 1, jobs: [{ objective: 'x' }] });
+  let patched = false;
+  runner.on('change', () => {
+    if (patched) return;
+    for (const run of runner.running.values()) {
+      if (!run.swarm) continue;
+      patched = true;
+      run.swarm.result = async () => { throw new Error('handoff write failed'); };
+    }
+  });
+  assert.equal(await runner.waitForAttention(30_000), 'job-failed');
+  const failed = job(runner, 'j-001');
+  assert.deepEqual([failed.state, failed.attempts], ['failed', 1]);
+  assert.match(failed.lastError, /collecting the result failed: handoff write failed/);
+  assert.equal(swarms.get(failed.swarms[0]).phase, 'stopped', 'its runtime is ended even though its result could not be read');
+  assert.deepEqual(control.liveSlots(), [], 'its runtime slot is released');
+});
+
+test('a job whose start fails while another job is stopping is cancelled, not left pending in a stopped queue', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
+  const swarms = new SwarmManager({ launch: ({ swarm, patchFile }) => {
+    const second = swarm.spec.objective === 'second';
+    const client = new DshClient({
+      command: process.execPath, args: [fake, '--profile', 'swarm', '--patch', patchFile], cwd: swarm.workspace,
+      env: { ...process.env, FAKE_DSH_MODE: second ? 'exit-early' : 'hold' }, initializeTimeoutMs: 10_000, requestTimeoutMs: 5000,
+    });
+    if (second) {
+      const initialize = client.initialize.bind(client);
+      client.initialize = async (params) => { await sleep(600); return initialize(params); };
+    } else {
+      const close = client.close.bind(client);
+      client.close = async (...args) => { await sleep(900); return close(...args); };
+    }
+    return client;
+  } });
+  const queues = new QueueManager(swarms, { tickMs: 100, retryDelayMs: 20 });
+  t.after(async () => { queues.shutdownAll(); await swarms.shutdownAll(); control.clearHalt(); control.clearProviderHold(); });
+  const { runner } = queues.create({ workspace, concurrency: 2, max_attempts: 3, jobs: [{ objective: 'first' }, { objective: 'second' }] });
+  assert.ok(await until(() => runner.running.get('j-001')?.swarm && runner.running.has('j-002')), 'both jobs are in flight');
+  const closed = await runner.stop();
+  assert.deepEqual([closed.state, closed.counts.pending, closed.counts.cancelled], ['stopped', 0, 2]);
+  assert.equal(job(runner, 'j-002').state, 'cancelled', 'a start that failed during stop does not go back to pending');
+});
+
+test('stopping with removeWorktrees removes the worktree of a job whose start is still in progress', async (t) => {
+  const { dir, run } = tempGitRepo();
+  const swarms = new SwarmManager({ launch: ({ swarm, patchFile }) => {
+    const client = new DshClient({
+      command: process.execPath, args: [fake, '--profile', 'swarm', '--patch', patchFile], cwd: swarm.workspace,
+      env: { ...process.env, FAKE_DSH_MODE: swarm.spec.objective === 'second' ? 'exit-early' : 'normal' }, initializeTimeoutMs: 10_000, requestTimeoutMs: 5000,
+    });
+    const initialize = client.initialize.bind(client);
+    client.initialize = async (params) => { await sleep(600); return initialize(params); };
+    return client;
+  } });
+  const queues = new QueueManager(swarms, { tickMs: 100, retryDelayMs: 20 });
+  t.after(async () => { queues.shutdownAll(); await swarms.shutdownAll(); control.clearHalt(); control.clearProviderHold(); });
+  const { runner } = queues.create({ workspace: dir, concurrency: 2, jobs: [{ objective: 'first' }, { objective: 'second' }] });
+  assert.ok(await until(() => run(['branch', '--list', 'swarm/*']).trim().split('\n').filter(Boolean).length === 2), 'both worktrees exist before stop');
+  const closed = await runner.stop({ removeWorktrees: 'all' });
+  assert.deepEqual([closed.state, closed.counts.cancelled], ['stopped', 2]);
+  assert.ok(await until(() => run(['branch', '--list', 'swarm/*']).trim() === ''), 'no branch is left behind by a start that resolved after stop');
+  assert.equal(run(['worktree', 'list']).trim().split('\n').length, 1, 'only the checkout remains');
+});
+
+test('a runner that steps aside hands its leased jobs back instead of leaving them leased', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
+  const { queues } = fleet(t, () => 'hold', { beatMs: 50 });
+  const { runner } = queues.create({ workspace, concurrency: 1, jobs: [{ objective: 'a' }] });
+  assert.ok(await until(() => runner.running.get('j-001')?.swarm), 'the job started');
+  // Another live driver has taken the queue over; this runner learns it on its next heartbeat.
+  const data = runner.queue.read();
+  data.driver = { owner: 'another-driver:1', pid: process.pid, heartbeatAt: new Date().toISOString() };
+  fs.writeFileSync(runner.queue.file, JSON.stringify(data));
+  assert.ok(await until(() => runner.readOnly), 'the runner stepped aside');
+  const handed = job(runner, 'j-001');
+  assert.deepEqual([handed.state, handed.attempts, handed.lease], ['pending', 0, undefined], 'the lease goes back at no cost in attempts');
+  assert.equal(runner.running.size, 0);
+});
+
+test('a lease whose release failed goes back instead of being renewed forever by the heartbeat', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
+  const swarms = new SwarmManager({ launch: ({ swarm, patchFile }) => {
+    const client = new DshClient({
+      command: process.execPath, args: [fake, '--profile', 'swarm', '--patch', patchFile], cwd: swarm.workspace,
+      env: { ...process.env, FAKE_DSH_MODE: 'exit-early' }, initializeTimeoutMs: 10_000, requestTimeoutMs: 5000,
+    });
+    const initialize = client.initialize.bind(client);
+    client.initialize = async (params) => { await sleep(100); return initialize(params); };
+    return client;
+  } });
+  const queues = new QueueManager(swarms, { tickMs: 100, retryDelayMs: 20 });
+  t.after(async () => { queues.shutdownAll(); await swarms.shutdownAll(); control.clearHalt(); control.clearProviderHold(); });
+  const { runner } = queues.create({ workspace, max_attempts: 2, jobs: [{ objective: 'never boots' }] });
+  let failOnce = true;
+  const release = runner.queue.release.bind(runner.queue);
+  runner.queue.release = (...args) => {
+    if (failOnce) { failOnce = false; throw new Error('queue file is busy'); }
+    return release(...args);
+  };
+  assert.ok(await until(() => job(runner, 'j-001').state === 'failed', 5000), 'the job is tried again and fails for good instead of staying leased');
+  const failed = job(runner, 'j-001');
+  assert.deepEqual([failed.state, failed.attempts, failed.lease], ['failed', 2, undefined]);
+  assert.deepEqual(control.liveSlots(), []);
+});
+
+test('queue settings are validated and capped', () => {
+  const workspace = os.tmpdir();
+  const plain = normalizeQueue({ workspace });
+  assert.deepEqual([plain.concurrency, plain.maxAttempts, plain.settings.mode, plain.settings.maxAgents], [LIMITS.queueConcurrency, LIMITS.queueMaxAttempts, 'build', 1]);
+  assert.deepEqual([plain.settings.tokenBudget, plain.settings.maxMinutes], [LIMITS.jobTokenBudget, LIMITS.jobMaxMinutes], 'queue jobs are capped unless told otherwise');
+  assert.deepEqual([normalizeQueue({ workspace, token_budget: 0, max_minutes: 0 }).settings.tokenBudget, normalizeQueue({ workspace, max_minutes: 0 }).settings.maxMinutes], [0, 0]);
+  assert.equal(normalizeQueue({ workspace, concurrency: 500 }).concurrency, 8, 'no more at once than the machine allows');
+  assert.equal(normalizeQueue({ workspace, max_attempts: 99 }).maxAttempts, 5);
+  assert.equal(normalizeQueue({ workspace, mode: 'nonsense' }).settings.mode, 'build');
+  assert.throws(() => normalizeQueue({ workspace: path.join(os.tmpdir(), `nope-${Date.now()}`) }), /does not exist/);
+  const queues = new QueueManager(new SwarmManager());
+  assert.throws(() => queues.create({ workspace, jobs: [] }), /jobs is required/);
+  assert.throws(() => queues.create({ workspace, jobs: [{ objective: ' ' }] }), /jobs\[0\]\.objective is required/);
+});
+
+test('a running job whose swarm is stopped by hand is cancelled and reported, not retried', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
+  const { swarms, queues } = fleet(t, () => 'hold');
+  const { runner } = queues.create({ workspace, concurrency: 1, jobs: [{ objective: 'stopped by hand' }, { objective: 'next' }] });
+  assert.ok(await until(() => runner.running.get('j-001')?.swarm), 'the job started');
+  const swarmId = runner.running.get('j-001').swarm.id;
+  assert.equal(job(runner, 'j-001').swarms[0], swarmId, 'the swarm is on the job from the moment it exists');
+  await swarms.get(swarmId).stop();
+  assert.equal(await runner.waitForAttention(30_000, { sinceSeq: 0 }), 'job-failed');
+  const row = runner.status({ sinceSeq: 0 }).finished[0];
+  assert.deepEqual([row.job, row.state, row.error, row.attempts], ['j-001', 'cancelled', 'its swarm was stopped before it finished', 1]);
+  assert.ok(await until(() => runner.running.get('j-002')?.swarm), 'the queue moved on to the next job');
+  await runner.stop();
+});
+
+test('a job whose changes could not be collected is not treated as having none, and keeps its worktree', async (t) => {
+  const { dir, run } = tempGitRepo();
+  const { queues } = fleet(t);
+  const { runner } = queues.create({ workspace: dir, jobs: [{ objective: 'FAKE_WRITE a.txt a' }] });
+  assert.equal(await runner.waitForAttention(30_000), 'drained');
+  // As if taking the diff had failed when the job finished.
+  const data = runner.queue.read();
+  delete data.jobs[0].result.patch;
+  data.jobs[0].result.gitError = 'fatal: unable to read tree';
+  fs.writeFileSync(runner.queue.file, JSON.stringify(data));
+  const merged = await runner.merge();
+  assert.deepEqual([merged.applied, merged.nothingToApply, merged.conflicts.map((c) => [c.job, c.status])], [[], [], [['j-001', 'error']]]);
+  assert.match(merged.conflicts[0].detail, /could not be collected \(fatal: unable to read tree\); its worktree is kept/);
+  assert.match(run(['branch', '--list', 'swarm/*']), /swarm\/sw-/, 'the work is still in its worktree');
+  assert.equal((await runner.merge({ redoConflicts: true })).redone, undefined, 'only a patch that did not fit is redone');
+  const stopped = await runner.stop({ removeWorktrees: 'merged' });
+  assert.equal(stopped.worktreesClearedForJobs, 0);
+  assert.match(run(['branch', '--list', 'swarm/*']), /swarm\/sw-/);
+});

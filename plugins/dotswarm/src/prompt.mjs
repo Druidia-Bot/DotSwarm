@@ -65,6 +65,8 @@ ${resume.lastLeadMessage ? `PREVIOUS LEAD'S LAST MESSAGE\n${resume.lastLeadMessa
  * @param {string} [resume.instruction]
  * @param {number} resume.maxAgents
  * @param {Array<object>} [resume.skills] skills fetched again for this run; their folders have moved
+ * @param {number} [resume.tokenBudget] limits enforced on this run
+ * @param {number} [resume.maxMinutes]
  */
 export function buildReattachPrompt(resume) {
   return `[Coordinator steer] RESUMING
@@ -72,7 +74,7 @@ Your runtime was stopped and has been started again; this is the same session, s
 - Call list_agents, team_task_list, and mcp__findings__list_findings (since the last id you saw) before doing anything else.
 - Handle a small follow-up yourself unless asked to delegate. When you need an inactive teammate, use send_message, which starts it again with its memory intact. The budget is ${resume.maxAgents} ${resume.maxAgents === 1 ? 'teammate' : 'teammates'} in total, counting those you already created.
 - A task still marked in_progress was interrupted: ask its owner to verify the state on disk and finish it, or reassign it.
-${resume.skills?.length ? `\n${buildSkillsSection(resume.skills)}\nThese folders replace any skill paths you were given before; use these from now on.\n` : ''}${resume.instruction ? `\nTHE COORDINATOR'S INSTRUCTION FOR THE RESUME\n${resume.instruction.trim()}\n` : ''}
+${resume.tokenBudget || resume.maxMinutes ? `\n${buildLimitsSection(resume)} The count starts again from zero now.\n` : ''}${resume.skills?.length ? `\n${buildSkillsSection(resume.skills)}\nThese folders replace any skill paths you were given before; use these from now on.\n` : ''}${resume.instruction ? `\nTHE COORDINATOR'S INSTRUCTION FOR THE RESUME\n${resume.instruction.trim()}\n` : ''}
 Keep only changes needed for the objective or a concrete defect. Warnings alone do not require edits. Finish with the FINAL REPORT in the same format, covering the whole job and reflecting acceptance commands run after your last edit.`;
 }
 
@@ -151,6 +153,39 @@ This swarm exists to resolve the audit items the coordinator listed in the instr
 - The FINAL REPORT Changes section maps each audit id to what was done, and the Unresolved section lists every id not resolved.`;
 }
 
+/**
+ * For a swarm a queue started: it is one of several working on the same repository at once, each
+ * in its own worktree, and every patch has to apply beside the others.
+ * @param {{queueId: string, jobId: string, writeScopes?: string[]}} parallel
+ * @param {boolean} [isolated] false when the jobs share one directory (brief and verify, or isolate off)
+ */
+export function buildParallelSection(parallel, isolated = true) {
+  const scopes = parallel.writeScopes?.length
+    ? `Write only inside: ${parallel.writeScopes.join(', ')}.`
+    : 'Change only the files this objective names or plainly needs.';
+  if (!isolated) {
+    return `PARALLEL JOB
+This swarm is job ${parallel.jobId} of queue ${parallel.queueId}. Other swarms are working in this same directory at the same time.
+- ${scopes} A file you did not change may change under you: it is another job's work, so do not revert, reformat, or "fix" it.
+- Do not wait for the other jobs, and do not rely on anything they have not finished.`;
+  }
+  return `PARALLEL JOB
+This swarm is job ${parallel.jobId} of queue ${parallel.queueId}. Other swarms are working on this repository at the same time, each in its own copy, and the coordinator applies every patch to one checkout afterwards.
+- ${scopes} Another job's patch has to apply beside yours, so do not reformat, rename, or reorganize anything outside that.
+- If the job cannot be done without touching a file other jobs are likely to touch (a lockfile, a shared index or config), make the smallest edit there and name the file under Handoff.
+- You cannot see the other jobs' work and must not wait for it. Build on the repository as you find it.`;
+}
+
+/** The limits the runtime's owner enforces, so the Lead can size the work to them. */
+export function buildLimitsSection({ tokenBudget, maxMinutes }) {
+  const limits = [
+    ...(tokenBudget ? [`${Number(tokenBudget).toLocaleString('en-US')} tokens across all members (prompt, cached prompt, and output)`] : []),
+    ...(maxMinutes ? [`${maxMinutes} minutes of work`] : []),
+  ];
+  return `LIMITS
+This swarm is stopped at ${limits.join(' or ')}, whichever comes first. That is enforced outside this session, not left to you. You are told once when 80 percent is used. Size the work to finish inside it, and report what did not fit under Unresolved.`;
+}
+
 function modeSection(spec) {
   if (spec.mode === 'refactor') return `${buildRefactorSection()}\n\n`;
   if (spec.mode === 'brief') return `${buildBriefSection({ briefPath: spec.briefPath ?? 'brief.md', briefWords: spec.briefWords ?? 12000, notesDir: spec.notesDir ?? 'notes' })}\n\n`;
@@ -176,7 +211,7 @@ ${spec.objective.trim()}
 ${spec.plan ? `PLAN FROM THE COORDINATOR\n${spec.plan.trim()}\n\n` : ''}ACCEPTANCE CRITERIA
 ${criteria}
 
-${spec.context ? `CONTEXT PACKET\n${spec.context.trim()}\n\n` : ''}${spec.skills?.length ? `${buildSkillsSection(spec.skills)}\n\n` : ''}${spec.resume ? `${buildResumeSection(spec.resume)}\n\n` : ''}${modeSection(spec)}${spec.design ? `${buildDesignSection({ screensDir: spec.screensDir ?? 'the swarm directory' })}\n\n` : ''}${spec.mode === 'brief' ? '' : QUALITY_BAR}
+${spec.context ? `CONTEXT PACKET\n${spec.context.trim()}\n\n` : ''}${spec.parallel ? `${buildParallelSection(spec.parallel, Boolean(spec.isolated))}\n\n` : ''}${spec.tokenBudget || spec.maxMinutes ? `${buildLimitsSection(spec)}\n\n` : ''}${spec.skills?.length ? `${buildSkillsSection(spec.skills)}\n\n` : ''}${spec.resume ? `${buildResumeSection(spec.resume)}\n\n` : ''}${modeSection(spec)}${spec.design ? `${buildDesignSection({ screensDir: spec.screensDir ?? 'the swarm directory' })}\n\n` : ''}${spec.mode === 'brief' ? '' : QUALITY_BAR}
 
 ${spec.roles?.length ? `ROLE HINTS FROM THE COORDINATOR\n${bullet(spec.roles)}\n\n` : ''}ONLY WHEN DELEGATING
 1. Use team_task_create for real assignments. All members share the checkout. Set disjoint write scopes (advisory), acceptance criteria and blocked_by dependencies. Record the plan and material changes as decisions with author lead and scope plan so the coordinator can steer.

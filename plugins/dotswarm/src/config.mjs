@@ -67,6 +67,56 @@ export function swarmsDir() {
   return path.join(dataDir(), 'swarms');
 }
 
+/** One directory per job queue: the queue file and nothing else. */
+export function queuesDir() {
+  return path.join(dataDir(), 'queues');
+}
+
+/** Small files every DotSwarm server process on this machine shares: halt switch, runtime slots, provider hold. */
+export function controlDir() {
+  return path.join(dataDir(), 'control');
+}
+
+/**
+ * Limits DotSwarm enforces itself, because the harness has no token cap, no teammate cap, and no
+ * request throttle of its own. The job defaults come from 243 real swarm logs: half used under
+ * 32 million tokens and nine in ten under 140 million (almost all of it cached prompt reads), and
+ * nine in ten finished inside 110 minutes.
+ */
+export const LIMITS = Object.freeze({
+  // Runtimes open at once on this machine, across every server process. Each is a Node process.
+  maxSwarms: 8,
+  queueConcurrency: 4,
+  queueMaxAttempts: 2,
+  queueMaxJobs: 500,
+  // A lease not renewed for this long means the process running the job is gone.
+  queueLeaseMs: 60_000,
+  // Per queue job unless the queue says otherwise; 0 means no cap.
+  jobTokenBudget: 200_000_000,
+  jobMaxMinutes: 120,
+  // The Lead is told to wrap up once this share of a limit is used.
+  warnRatio: 0.8,
+});
+
+function positiveInt(value) {
+  const n = Math.trunc(Number(value));
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/** How many runtimes may be open on this machine at once: DOTSWARM_MAX_SWARMS, else 8. */
+export function maxSwarms() {
+  return positiveInt(process.env.DOTSWARM_MAX_SWARMS) ?? LIMITS.maxSwarms;
+}
+
+/**
+ * A limit as the caller gave it, else the user's default from the environment, else `fallback`.
+ * Zero from the caller means no limit. Returns null for no limit.
+ */
+export function limitOf(value, envName, fallback = null) {
+  if (value !== undefined && value !== null && value !== '') return positiveInt(value);
+  return positiveInt(process.env[envName]) ?? fallback;
+}
+
 /** An empty agents home of our own: the team must not load the user's global instructions or skills. */
 export function agentsHome() {
   return path.join(dshHome(), 'agents-home');

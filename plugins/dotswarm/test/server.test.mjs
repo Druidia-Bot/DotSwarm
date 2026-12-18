@@ -8,14 +8,16 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { fileURLToPath } from 'node:url';
 import { ROOT } from '../src/config.mjs';
 
-test('the Codex plugin launcher starts the MCP server, installs the subagents, and exposes the swarm tools', async () => {
+test('the Codex plugin launcher starts the MCP server, installs the subagents, and exposes the swarm tools', async (t) => {
   const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-server-home-'));
+  const dataHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-server-test-'));
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [path.join(ROOT, 'server.mjs')],
     env: {
       ...process.env,
-      DOTSWARM_HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-server-test-')),
+      DOTSWARM_HOME: dataHome,
+      DOTSWARM_MAX_SWARMS: '',
       CODEX_HOME: codexHome,
       DOTSWARM_DOTBOT_CLIENT: '',
       DOTBOT_API_KEY: '',
@@ -23,24 +25,56 @@ test('the Codex plugin launcher starts the MCP server, installs the subagents, a
   });
   const client = new Client({ name: 'test', version: '0' });
   await client.connect(transport);
+  // Close the server even when an assertion fails, or its process keeps the test run open.
+  t.after(() => client.close());
+  const json = async (name, args = {}) => JSON.parse((await client.callTool({ name, arguments: args })).content[0].text);
   assert.equal(client.getServerVersion().name, 'dotswarm');
-  const tools = (await client.listTools()).tools.map((t) => t.name).sort();
-  assert.deepEqual(tools, ['swarm_answer', 'swarm_doctor', 'swarm_inspect', 'swarm_list', 'swarm_result', 'swarm_resume', 'swarm_setup', 'swarm_start', 'swarm_status', 'swarm_steer', 'swarm_stop', 'swarm_task_add']);
-  const doctor = await client.callTool({ name: 'swarm_doctor', arguments: {} });
-  const report = JSON.parse(doctor.content[0].text);
+  const tools = (await client.listTools()).tools;
+  assert.deepEqual(tools.map((tool) => tool.name).sort(), [
+    'swarm_answer', 'swarm_doctor', 'swarm_halt', 'swarm_inspect', 'swarm_list', 'swarm_queue_add', 'swarm_queue_merge', 'swarm_queue_status',
+    'swarm_queue_stop', 'swarm_result', 'swarm_resume', 'swarm_setup', 'swarm_start', 'swarm_status', 'swarm_steer', 'swarm_stop', 'swarm_task_add',
+  ]);
+  for (const tool of tools) assert.doesNotMatch(tool.description, /Claude|Codex|GPT/, `${tool.name} names no model or product`);
+  for (const name of ['swarm_start', 'swarm_resume', 'swarm_queue_add']) {
+    const { properties } = tools.find((tool) => tool.name === name).inputSchema;
+    assert.ok(properties.token_budget && properties.max_minutes, `${name} takes the limits the runtime enforces`);
+  }
+  assert.match(client.getInstructions(), /swarm_queue_add/);
+  const report = await json('swarm_doctor');
   assert.ok(Array.isArray(report.checks) && report.checks.length >= 4);
   assert.match(report.keyFile, /dsh-home[\\/]\.env$/);
   assert.equal(report.dotbot.connected, false);
+  assert.deepEqual(report.limits, { halted: false, openRuntimes: 0, maxRuntimes: 8 });
   assert.deepEqual(await client.ping(), {});
   const list = await client.callTool({ name: 'swarm_list', arguments: {} });
   assert.equal(list.content[0].text, '[]');
   const missing = await client.callTool({ name: 'swarm_status', arguments: { swarm_id: 'nope' } });
   assert.equal(missing.isError, true);
   assert.match(missing.content[0].text, /unknown swarm nope/);
+
+  // The kill switch is a file every server process on the machine reads.
+  assert.deepEqual(await json('swarm_queue_status'), { queues: [], limits: { halted: false, openRuntimes: 0, maxRuntimes: 8 } });
+  const halted = await json('swarm_halt', { on: true, reason: 'spend is out of hand' });
+  assert.equal(halted.halted.reason, 'spend is out of hand');
+  assert.deepEqual(halted.stoppedHere, []);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dataHome, 'control', 'halt.json'), 'utf8')).reason, 'spend is out of hand');
+  assert.equal((await json('swarm_halt')).halted.reason, 'spend is out of hand');
+  assert.match((await json('swarm_halt', { on: false })).note, /halt is lifted/);
+  assert.equal((await json('swarm_halt')).halted, false);
+  // Malformed arguments are refused rather than read as something wider or more destructive.
+  const refused = async (name, args) => { const r = await client.callTool({ name, arguments: args }); assert.equal(r.isError, true); return r.content[0].text; };
+  assert.match(await refused('swarm_queue_add', { jobs: [{ objective: 'x' }] }), /workspace is required when creating a queue/);
+  assert.match(await refused('swarm_queue_merge', { queue_id: 'q-nope', jobs: 'j-001' }), /jobs must be an array of job ids/);
+  assert.match(await refused('swarm_queue_merge', { queue_id: 'q-nope', redo_conflicts: 'false' }), /redo_conflicts must be a boolean/);
+  assert.match(await refused('swarm_resume', { swarm_id: 'sw-nope', token_budget: 'lots' }), /token_budget must be a non-negative integer/);
+  assert.equal(tools.find((tool) => tool.name === 'swarm_queue_merge').inputSchema.properties.three_way, undefined);
+  const unknown = await client.callTool({ name: 'swarm_queue_status', arguments: { queue_id: 'q-nope' } });
+  assert.equal(unknown.isError, true);
+  assert.match(unknown.content[0].text, /unknown queue q-nope/);
+
   // Starting the server is enough to get the subagents; swarm_setup is only for the DeepSeek side.
   assert.deepEqual(fs.readdirSync(path.join(codexHome, 'agents')).sort(),
     ['dotswarm-designer.toml', 'dotswarm-imager.toml', 'dotswarm-writer.toml']);
-  await client.close();
 });
 
 test('with a DotBot client and key the coordinator gets skill search and a skills argument', async () => {

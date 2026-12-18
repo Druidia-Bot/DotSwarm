@@ -4,13 +4,14 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { BENIGN_TOOL_ERRORS, DEFAULTS, PROFILE_NAME, dshBin, dshEnv, findingsServerPath, swarmsDir, toPosix, tokenPrices, workDir } from './config.mjs';
+import { BENIGN_TOOL_ERRORS, DEFAULTS, LIMITS, PROFILE_NAME, dshBin, dshEnv, findingsServerPath, limitOf, swarmsDir, toPosix, tokenPrices, workDir } from './config.mjs';
+import { acquireSlot, noteProviderTrouble, readHalt, releaseSlot, renewSlot, setHalt } from './control.mjs';
 import { changedFiles, classifyFiles, ledgerDigest, referencedIds, renderHandoff } from './digest.mjs';
 import { parseSkillRequests } from './dotbot.mjs';
 import { DshClient } from './dsh-client.mjs';
 import { Findings } from './findings.mjs';
 import { buildLeadPrompt, buildReattachPrompt, buildSteerPrompt, parseReport } from './prompt.mjs';
-import { SwarmState } from './swarm-state.mjs';
+import { SwarmState, providerTrouble } from './swarm-state.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -19,7 +20,7 @@ function newId() {
   return `sw-${stamp}-${randomBytes(2).toString('hex')}`;
 }
 
-async function git(cwd, args) {
+export async function git(cwd, args) {
   const { stdout } = await execFileAsync('git', args, { cwd, windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
   return stdout.trim();
 }
@@ -74,7 +75,17 @@ function isGitRepoSync(cwd) {
   }
 }
 
+// Worktrees are added one at a time: git locks the repository while it adds one, and a queue starts several swarms at once.
+let worktreeChain = Promise.resolve();
+function oneWorktreeAtATime(fn) {
+  const run = worktreeChain.then(fn);
+  worktreeChain = run.catch(() => {});
+  return run;
+}
+
 const OWNER_HEARTBEAT_MS = 30_000;
+// How often a running swarm checks its own limits and the halt switch, when no event prompts it sooner.
+const LIMIT_POLL_MS = 5000;
 const OWNER_STALE_MS = 4 * OWNER_HEARTBEAT_MS;
 
 /**
@@ -211,6 +222,9 @@ export class Swarm {
     this.launch = launch ?? defaultLaunch;
     this.#log = null;
     this.owner = null;
+    // Set when DotSwarm itself stopped the swarm: { kind: 'tokens' | 'time' | 'halt', detail, at }.
+    this.limitHit = null;
+    this.stopRequested = false;
   }
 
   #log;
@@ -219,9 +233,18 @@ export class Swarm {
   #settled = true;
   #waitGeneration = 0;
   #quietTimer = null;
+  #limitTimer = null;
+  // Limits the Lead has already been told it is close to, and whether it was told about its teammate ceiling.
+  #warned = new Set();
+  #ceilingSteered = false;
+  // Time spent working: not idle, and not stopped on a question for the coordinator.
+  #workedMs = 0;
+  #workingSince = null;
 
   #write(record) {
-    this.#log?.write(JSON.stringify({ time: new Date().toISOString(), ...record }) + '\n');
+    // The runtime's last lines can still arrive after a stop has closed the log.
+    if (!this.#log || this.#log.writableEnded) return;
+    this.#log.write(JSON.stringify({ time: new Date().toISOString(), ...record }) + '\n');
   }
 
   /** Durable summary so a later server process can list, inspect, and resume this swarm. */
@@ -231,12 +254,15 @@ export class Swarm {
       id: this.id, phase: this.phase, workspace: this.workspace, branch: this.branch, rootSessionId: this.rootSessionId,
       startedAt: this.startedAt, endedAt: this.endedAt, prompts: this.prompts, resumedFrom: this.spec.resume?.fromSwarmId ?? null,
       ...(this.resumed ? { resumed: this.resumed } : {}),
+      ...(this.limitHit ? { limitHit: this.limitHit } : {}),
       error: this.error, savedAt: new Date().toISOString(),
       // Lets another server process tell a swarm running here from one whose owner is gone.
       owner: { pid: process.pid, heartbeatAt: new Date().toISOString() },
     };
     // Written beside the file and renamed over it: another server process reads state.json to tell a
     // live swarm from a detached one, and must never see it half written.
+    // A runtime that is still starting holds its slot too, and a slow start must not let it go stale.
+    if (this.alive || this.phase === 'starting') renewSlot(this.id);
     const file = path.join(this.dir, 'state.json');
     const tmp = `${file}.${process.pid}.tmp`;
     try {
@@ -290,6 +316,7 @@ export class Swarm {
     swarm.endedAt = saved.endedAt ?? saved.savedAt ?? null;
     swarm.prompts = saved.prompts ?? [];
     swarm.error = saved.error ?? null;
+    swarm.limitHit = saved.limitHit ?? null;
     swarm.state = foldEventLog(dir, swarm.rootSessionId);
     // A clean end keeps its final phase. Otherwise a swarm whose owner is still alive is running in
     // another server process, and one whose owner died mid-run is detached.
@@ -311,19 +338,34 @@ export class Swarm {
     };
   }
 
+  /** Abort a start that a stop or halt interrupted while it was still setting up. */
+  async #abortIfInterrupted() {
+    if (!this.limitHit && this.phase === 'starting') {
+      const halt = readHalt();
+      if (halt) await this.#trip('halt', `DotSwarm was halted${halt.reason ? `: ${halt.reason}` : ''}`);
+    }
+    if (this.limitHit || this.phase !== 'starting') {
+      throw new Error(this.limitHit?.detail ?? this.error ?? `swarm ${this.id} was stopped while starting`);
+    }
+  }
+
   async start() {
     if (this.detached) throw new Error(`swarm ${this.id} is detached; use swarm_resume`);
-    fs.mkdirSync(this.dir, { recursive: true });
-    this.#log = fs.createWriteStream(path.join(this.dir, 'events.jsonl'), { flags: 'a' });
     this.startedAt = new Date().toISOString();
     this.phase = 'starting';
     try {
+      fs.mkdirSync(this.dir, { recursive: true });
+      this.#log = fs.createWriteStream(path.join(this.dir, 'events.jsonl'), { flags: 'a' });
+      this.#heartbeat = setInterval(() => this.persist(), OWNER_HEARTBEAT_MS);
+      this.#heartbeat.unref();
       if (this.spec.resume?.findingsFile && fs.existsSync(this.spec.resume.findingsFile)) {
         // Continue the previous ledger; ids keep counting up.
         fs.copyFileSync(this.spec.resume.findingsFile, this.findings.file);
       }
       if (this.spec.isolate) await this.#createWorktree();
+      await this.#abortIfInterrupted();
       await this.#loadSkills();
+      await this.#abortIfInterrupted();
       this.persist();
       const patchFile = path.join(this.dir, 'swarm.patch.yml');
       fs.writeFileSync(patchFile, swarmPatch({ findingsFile: this.findings.file, swarmId: this.id }));
@@ -334,6 +376,7 @@ export class Swarm {
         this.#write({ kind: 'notification', ...n });
         this.state.apply(n);
         if (n.method === 'user-question.cancelled') this.#questionCancelled(n.params?.requestId);
+        this.#observe(n);
       });
       this.client.handle('user-question/ask', (params) => this.#ask(params));
       this.client.handle('approval/request', (params) => this.#approval(params));
@@ -341,7 +384,9 @@ export class Swarm {
       this.client.on('exit', (exit) => {
         this.#write({ kind: 'exit', ...exit });
         clearInterval(this.#heartbeat);
+        clearInterval(this.#limitTimer);
         clearTimeout(this.#quietTimer);
+        releaseSlot(this.id);
         this.waiting.clear();
         if (this.phase !== 'stopped') {
           // A runtime that goes away after the Lead finished is a stop, not a failure.
@@ -349,6 +394,7 @@ export class Swarm {
           this.phase = finished ? 'stopped' : 'failed';
           if (!finished) this.error ??= `runtime exited (code ${exit.code}) ${this.client.stderrTail.slice(-1500)}`;
         }
+        this.workedMs();
         this.endedAt = new Date().toISOString();
         this.persist();
         this.state.emit('change');
@@ -361,11 +407,12 @@ export class Swarm {
         reasoningEffort: this.spec.reasoningEffort,
         maxTokens: this.spec.maxTokens,
       });
+      await this.#abortIfInterrupted();
       const screensDir = path.join(this.dir, 'screens');
       if (this.spec.design) fs.mkdirSync(screensDir, { recursive: true });
       const reattached = await this.#reattach();
       const prompt = reattached
-        ? buildReattachPrompt({ ...this.spec.resume, maxAgents: this.spec.maxAgents, skills: this.spec.skills })
+        ? buildReattachPrompt({ ...this.spec.resume, maxAgents: this.spec.maxAgents, skills: this.spec.skills, tokenBudget: this.spec.tokenBudget, maxMinutes: this.spec.maxMinutes })
         : buildLeadPrompt({
           ...this.spec, workspace: this.workspace, isolated: Boolean(this.branch), screensDir: toPosix(screensDir),
           briefPath: toPosix(this.briefPath), notesDir: toPosix(path.join(this.dir, 'notes')),
@@ -373,20 +420,28 @@ export class Swarm {
       fs.writeFileSync(path.join(this.dir, 'lead-prompt.md'), prompt);
       this.previous = null;
       await this.#prompt(prompt, reattached ? 'resume' : 'objective');
+      await this.#abortIfInterrupted();
       this.phase = 'running';
+      this.workedMs();
       this.persist();
-      this.#heartbeat = setInterval(() => this.persist(), OWNER_HEARTBEAT_MS);
-      this.#heartbeat.unref();
+      this.#limitTimer = setInterval(() => this.#enforceLimits(), LIMIT_POLL_MS);
+      this.#limitTimer.unref();
       this.state.on('change', () => this.#refreshPhase());
       return this;
     } catch (error) {
       clearInterval(this.#heartbeat);
-      this.phase = 'failed';
-      this.error = `${error.message}${this.client?.stderrTail ? `\n--- dsh stderr ---\n${this.client.stderrTail.slice(-2000)}` : ''}`;
+      clearInterval(this.#limitTimer);
+      releaseSlot(this.id);
+      // A halt or stop that arrived while the runtime was starting is not a failure of the swarm.
+      const halted = this.limitHit?.kind === 'halt';
+      const stopped = halted || this.limitHit !== null || this.phase === 'stopped';
+      this.phase = stopped ? 'stopped' : 'failed';
+      this.error = stopped ? null : `${error.message}${this.client?.stderrTail ? `\n--- dsh stderr ---\n${this.client.stderrTail.slice(-2000)}` : ''}`;
       this.endedAt = new Date().toISOString();
       this.persist();
       await this.client?.close().catch(() => {});
-      throw new Error(this.error);
+      if (halted) throw Object.assign(new Error(this.limitHit.detail), { code: 'HALTED' });
+      throw new Error(stopped ? (this.limitHit?.detail ?? `swarm ${this.id} was stopped while starting`) : this.error);
     }
   }
 
@@ -433,7 +488,10 @@ export class Swarm {
       this.#quietTimer = setTimeout(() => { this.#settled = true; this.#refreshPhase(); this.state.emit('change'); }, QUIET_GRACE_MS);
       this.#quietTimer.unref();
     } else if (this.state.rootStatus === 'running' || this.state.teammateRunning()) this.phase = 'running';
-    if (this.phase !== before) this.persist();
+    if (this.phase !== before) {
+      this.workedMs();
+      this.persist();
+    }
   }
 
   async #prompt(text, kind) {
@@ -473,6 +531,7 @@ export class Swarm {
         item.findingId = this.findings.append({ author, type: 'question', scope: 'coordinator', message: questionText(item.question) }).id;
         this.waiting.set(item.findingId, { batch, item });
       }
+      this.workedMs();
       this.state.emit('change');
     });
   }
@@ -483,6 +542,7 @@ export class Swarm {
       this.waiting.delete(id);
       this.findings.append({ author: 'runtime', type: 'result', scope: 'coordinator', message: `${id} was withdrawn: the member stopped waiting for an answer.` });
     }
+    this.workedMs();
   }
 
   /** A team member needs to step outside the sandbox. The coordinator decides, once, for this one operation. */
@@ -518,6 +578,7 @@ export class Swarm {
     if (entry.batch.kind === 'approval') {
       if (decision !== 'allow' && decision !== 'reject') throw new Error(`${id} is an approval request: pass decision allow or reject`);
       this.waiting.delete(id);
+      this.workedMs();
       this.findings.append({ author: 'coordinator', type: 'result', scope: 'coordinator', message: `${id}: ${decision === 'allow' ? 'allowed once' : 'rejected'}${reply ? `. ${reply}` : ''}` });
       entry.batch.resolve({ outcome: decision === 'allow' ? 'allowed-once' : 'rejected' });
       return { answered: id, via: 'runtime', outcome: decision === 'allow' ? 'allowed-once' : 'rejected' };
@@ -530,13 +591,18 @@ export class Swarm {
     if (labels.length > 1 && !entry.item.question.multiSelect) throw new Error(`${id} takes one option`);
     entry.item.answer = { id: entry.item.question.id, selected: labels, ...(reply ? { custom: reply } : {}) };
     this.waiting.delete(id);
+    this.workedMs();
     this.findings.append({ author: 'coordinator', type: 'result', scope: 'coordinator', message: `Answer to ${id}: ${[...labels, reply].filter(Boolean).join('; ')}` });
     const remaining = entry.batch.items.filter((i) => !i.answer).map((i) => i.findingId);
     if (!remaining.length) entry.batch.resolve({ answers: entry.batch.items.map((i) => i.answer) });
     return { answered: id, via: 'runtime', ...(remaining.length ? { stillWaitingOn: remaining, note: 'The member continues once these are answered too.' } : {}) };
   }
 
-  async #createWorktree() {
+  #createWorktree() {
+    return oneWorktreeAtATime(() => this.#addWorktree());
+  }
+
+  async #addWorktree() {
     if (!(await isGitRepo(this.spec.workspace))) throw new Error('isolate requires the workspace to be a git repository');
     const root = await git(this.spec.workspace, ['rev-parse', '--show-toplevel']);
     const prefix = await git(this.spec.workspace, ['rev-parse', '--show-prefix']);
@@ -654,7 +720,7 @@ export class Swarm {
     return `swarm ${this.id} is running in another DotSwarm server process (pid ${this.owner?.pid}); ${action} from the session that started it`;
   }
 
-  async steer(instruction) {
+  async steer(instruction, { author = 'coordinator' } = {}) {
     if (this.phase === 'owned-elsewhere') throw new Error(this.#ownedElsewhereNote('steer it'));
     if (this.detached) throw new Error(`swarm ${this.id} is detached (its server process is gone); use swarm_resume to continue it`);
     if (!this.alive) throw new Error(`swarm ${this.id} is ${this.phase}; it cannot be steered`);
@@ -662,9 +728,12 @@ export class Swarm {
     if (!text) throw new Error('instruction is required');
     // The SDK protocol has no mid-turn steer: a prompt is claimed at the next turn. The
     // ledger entry reaches a Lead that is still mid-turn, because it reads findings each cycle.
-    const finding = this.findings.append({ author: 'coordinator', type: 'steer', scope: 'coordinator', message: text });
+    const finding = this.findings.append({ author, type: 'steer', scope: 'coordinator', message: text });
     const messageId = await this.#prompt(buildSteerPrompt(text, finding.id), 'steer');
-    this.phase = 'running';
+    if (this.alive) {
+      this.phase = 'running';
+      this.workedMs();
+    }
     return { messageId, findingId: finding.id, note: 'Queued as the next Lead turn and recorded in the findings ledger as type steer, which the Lead checks each cycle.' };
   }
 
@@ -718,6 +787,7 @@ export class Swarm {
     return {
       swarmTokens: tokens,
       ...(prompt > 0 ? { cacheHitPct: Number(((100 * tokens.cacheRead) / prompt).toFixed(1)) } : {}),
+      ...(this.spec.tokenBudget ? { budget: { tokens: this.spec.tokenBudget, usedPct: Number(((100 * this.tokensUsed()) / this.spec.tokenBudget).toFixed(1)) } } : {}),
       byMember: this.state.tokensByMember(),
       ...(prices ? { estimatedUsd: Number(((tokens.input * prices.input + tokens.cacheRead * (prices.cacheRead ?? 0) + tokens.output * prices.output) / 1_000_000).toFixed(4)) } : {}),
       note: `DeepSeek tokens only; input excludes prompt tokens served from the provider cache, which cacheRead counts.${prices && prices.cacheRead === undefined && tokens.cacheRead > 0 ? ' estimatedUsd leaves cached reads out; set DOTSWARM_PRICE_CACHE_READ_PER_M to price them.' : ''} The coordinator spends separately; keep the coordinator to planning, steering, and review.`,
@@ -772,6 +842,84 @@ export class Swarm {
     });
   }
 
+  /** Every token the team has put through the provider: prompt, cached prompt, and output, all members. */
+  tokensUsed() {
+    const tokens = this.state.tokens();
+    return tokens.input + tokens.output + tokens.cacheRead;
+  }
+
+  /** Milliseconds the team has spent working, leaving out idle time and time stopped on a question. */
+  workedMs(now = Date.now()) {
+    const working = (this.phase === 'running' || this.phase === 'starting') && this.waiting.size === 0;
+    if (working) this.#workingSince ??= now;
+    else if (this.#workingSince !== null) {
+      this.#workedMs += now - this.#workingSince;
+      this.#workingSince = null;
+    }
+    return this.#workedMs + (this.#workingSince === null ? 0 : now - this.#workingSince);
+  }
+
+  /** What DotSwarm itself watches for in the runtime's events: provider pushback, the teammate ceiling, spend. */
+  #observe(notification) {
+    const trouble = providerTrouble(notification);
+    if (trouble) try { noteProviderTrouble(trouble); } catch { /* a hold nobody recorded only costs a retry */ }
+    const type = notification.method === 'session.event' ? notification.params?.event?.type : null;
+    if (type === 'subagent/catalog' && !this.#ceilingSteered && this.state.members.size > this.spec.maxAgents) {
+      // The harness has no teammate limit to set, so the Lead hears about it once, from us.
+      this.#ceilingSteered = true;
+      const count = this.state.members.size;
+      this.steer(`TEAMMATE CEILING: you have created ${count} ${count === 1 ? 'teammate' : 'teammates'} and the ceiling is ${this.spec.maxAgents}. Create no more. Finish with the ones you have.`, { author: 'runtime' }).catch(() => {});
+    }
+    if (type === 'assistant/message') this.#enforceLimits();
+  }
+
+  /**
+   * Hold the swarm to its limits. These are enforced here, in the process that owns the runtime,
+   * and not left to the Lead: at 80 percent the Lead is told to wrap up, and at the limit the
+   * runtime is stopped. The halt switch stops every swarm on the machine the same way.
+   */
+  #enforceLimits() {
+    const worked = this.workedMs();
+    if (!this.alive || this.limitHit) return;
+    const halt = readHalt();
+    if (halt) return void this.#trip('halt', `DotSwarm was halted${halt.reason ? `: ${halt.reason}` : ''}`);
+    const { tokenBudget, maxMinutes } = this.spec;
+    const limits = [
+      ['tokens', this.tokensUsed(), tokenBudget, (state) => `token budget ${state}: ${this.tokensUsed().toLocaleString('en-US')} of ${Number(tokenBudget).toLocaleString('en-US')} tokens`],
+      ['time', worked / 60_000, maxMinutes, (state) => `time limit ${state}: ${Math.round(worked / 60_000)} of ${maxMinutes} minutes of work`],
+    ];
+    // Stop on any limit that is reached before telling the Lead to wrap up for one that is not.
+    for (const [kind, used, limit, describe] of limits) {
+      if (limit && used >= limit) return void this.#trip(kind, describe('reached'));
+    }
+    for (const [kind, used, limit, describe] of limits) {
+      // A Lead that has just written its report needs no telling to wrap up.
+      if (!limit || used < limit * LIMITS.warnRatio || this.#warned.has(kind) || parseReport(this.state.lastLeadText()) !== null) continue;
+      this.#warned.add(kind);
+      this.steer(`LIMIT: ${describe('nearly used')}. The runtime stops this swarm at the limit. Finish what is in flight, start nothing optional, and write the FINAL REPORT now, with whatever remains under Unresolved.`, { author: 'runtime' }).catch(() => {});
+    }
+  }
+
+  /** Stop the swarm because a limit was hit, and say so where the coordinator will see it. */
+  async #trip(kind, detail) {
+    if (this.limitHit) return;
+    this.limitHit = { kind, detail, at: new Date().toISOString() };
+    try {
+      this.findings.append({
+        author: 'runtime', type: 'failure', scope: 'limits',
+        message: `DotSwarm stopped this swarm: ${detail}. Work already written to the workspace stays. ${kind === 'halt' ? 'Nothing starts until the halt is lifted.' : 'swarm_resume continues it; pass a larger limit there if the work needs one.'}`,
+      });
+    } catch { /* the stop matters more than the note */ }
+    await this.stop().catch(() => {});
+    this.state.emit('change');
+  }
+
+  /** Stop this swarm as part of a machine-wide halt. */
+  halt(reason) {
+    if (!this.alive && this.phase !== 'starting') return Promise.resolve();
+    return this.#trip('halt', `DotSwarm was halted${reason ? `: ${reason}` : ''}`);
+  }
+
   async stop({ removeWorktree = false } = {}) {
     if (this.phase === 'owned-elsewhere') throw new Error(this.#ownedElsewhereNote('stop it'));
     const removed = async () => (removeWorktree ? this.#removeWorktree() : {});
@@ -781,11 +929,16 @@ export class Swarm {
     }
     if (this.phase === 'stopped' || this.phase === 'failed') return { phase: this.phase, ...(await removed()) };
     this.phase = 'stopped';
+    // Set by a stop someone asked for, as against a runtime that went away by itself.
+    this.stopRequested = true;
+    this.workedMs();
     this.endedAt = new Date().toISOString();
     clearInterval(this.#heartbeat);
+    clearInterval(this.#limitTimer);
     clearTimeout(this.#quietTimer);
     this.persist();
     const exit = await this.client?.close();
+    releaseSlot(this.id);
     this.#log?.end();
     return { phase: this.phase, exit, ...(await removed()) };
   }
@@ -810,6 +963,8 @@ export class Swarm {
       mode: this.spec.mode ?? 'build',
       ...(this.spec.design ? { design: true, screens: toPosix(path.join(this.dir, 'screens')) } : {}),
       ...(this.problem ? { error: this.problem.slice(0, 1500) } : {}),
+      ...(this.limitHit ? { stoppedBy: this.limitHit.detail } : {}),
+      ...(this.spec.parallel ? { job: `${this.spec.parallel.queueId}/${this.spec.parallel.jobId}` } : {}),
       elapsedSeconds: this.elapsedSeconds(),
       workspace: this.workspace,
       ...(this.branch ? { branch: this.branch } : {}),
@@ -923,6 +1078,7 @@ export class Swarm {
       const patch = path.join(this.dir, 'changes.patch');
       await git(worktree, ['diff', '--cached', '--binary', `--output=${patch}`, base]);
       gitInfo.patch = toPosix(patch);
+      gitInfo.repo = toPosix(sourceRepo);
       gitInfo.apply = `git -C "${toPosix(sourceRepo)}" apply --whitespace=nowarn "${toPosix(patch)}"`;
     }
     return { files, gitInfo };
@@ -961,6 +1117,7 @@ export class Swarm {
       swarmId: this.id,
       phase: this.phase,
       ...(this.problem ? { error: this.problem.slice(0, 1500) } : {}),
+      ...(this.limitHit ? { stoppedBy: this.limitHit.detail } : {}),
       complete: this.phase === 'idle' && report !== null,
       workspace: this.workspace,
       ...(this.branch ? { branch: this.branch } : {}),
@@ -979,6 +1136,13 @@ export class Swarm {
       ...(gitInfo ? { git: gitInfo } : {}),
     };
   }
+}
+
+/** The limits a caller asked for as spec fields. Without a value the user's default from the environment applies; 0 means none. */
+function limitsOf(tokenBudget, maxMinutes) {
+  const tokens = limitOf(tokenBudget, 'DOTSWARM_TOKEN_BUDGET');
+  const minutes = limitOf(maxMinutes, 'DOTSWARM_MAX_MINUTES');
+  return { ...(tokens ? { tokenBudget: tokens } : {}), ...(minutes ? { maxMinutes: minutes } : {}) };
 }
 
 /** Spawn a real dsh runtime for a swarm. */
@@ -1017,6 +1181,31 @@ export class SwarmManager {
     try { this.swarms.set(id, Swarm.fromDisk(id)); } catch { /* unknown or incomplete directory */ }
   }
 
+  /**
+   * Whether a runtime may start now: not while DotSwarm is halted, and only while this machine has
+   * a free slot. Takes the slot; the swarm gives it back when its runtime ends.
+   */
+  #admit(swarmId) {
+    const halt = readHalt();
+    if (halt) {
+      throw Object.assign(new Error(`DotSwarm is halted${halt.reason ? ` (${halt.reason})` : ''} since ${halt.since}. Nothing starts until swarm_halt is called with on false.`), { code: 'HALTED' });
+    }
+    const slot = acquireSlot(swarmId);
+    if (slot.ok) return;
+    const idle = [...this.swarms.values()].filter((s) => s.alive && s.phase === 'idle').map((s) => s.id);
+    throw Object.assign(new Error(
+      `${slot.live.length} swarm runtimes are already open on this machine and the limit is ${slot.limit}. ${idle.length ? `Finished and still open here: ${idle.join(', ')}; call swarm_stop on the ones you are done with.` : 'Wait for one to finish, or stop one.'} To run many jobs, queue them with swarm_queue_add, which waits for a free slot. The user can raise the limit with DOTSWARM_MAX_SWARMS.`,
+    ), { code: 'SLOTS_FULL' });
+  }
+
+  /** Halt DotSwarm on this machine: stop every swarm this process runs and let nothing start until it is lifted. */
+  async haltAll(reason) {
+    const halt = setHalt(reason);
+    const running = [...this.swarms.values()].filter((s) => s.alive || s.phase === 'starting');
+    await Promise.all(running.map((s) => s.halt(halt.reason)));
+    return { halt, stopped: running.map((s) => s.id) };
+  }
+
   normalizeSpec(input) {
     const objective = String(input.objective ?? '').trim();
     if (!objective) throw new Error('objective is required');
@@ -1051,14 +1240,30 @@ export class SwarmManager {
       model,
       reasoningEffort: input.reasoning_effort ? String(input.reasoning_effort) : undefined,
       maxTokens: input.max_tokens ? Number(input.max_tokens) : undefined,
+      // Limits the runtime's owner enforces; absent means none.
+      ...limitsOf(input.token_budget, input.max_minutes),
     };
   }
 
-  async start(input) {
-    const spec = this.normalizeSpec(input);
+  /**
+   * @param {object} input the swarm_start arguments
+   * @param {object} [options]
+   * @param {{queueId: string, jobId: string, writeScopes?: string[]}} [options.parallel] set by a
+   *   queue: this swarm is one of several working on the same repository at once
+   * @param {(swarm: Swarm) => void} [options.onCreated] called as soon as the swarm exists, before
+   *   its runtime starts, so the caller knows its id even if the start then fails or is interrupted
+   */
+  async start(input, { parallel, onCreated } = {}) {
+    const spec = { ...this.normalizeSpec(input), ...(parallel ? { parallel } : {}) };
+    this.#admit(spec.swarmId);
     const swarm = new Swarm(spec, { launch: this.launch, dotbot: this.dotbot });
     this.swarms.set(swarm.id, swarm);
-    await swarm.start();
+    onCreated?.(swarm);
+    try {
+      await swarm.start();
+    } catch (error) {
+      throw Object.assign(error, { swarmId: swarm.id });
+    }
     return swarm;
   }
 
@@ -1069,7 +1274,7 @@ export class SwarmManager {
    * cannot reopen it, a new Lead starts from the old board, the full ledger, and the old Lead's
    * last message.
    */
-  async resume(id, { instruction, maxAgents, mode, design } = {}) {
+  async resume(id, { instruction, maxAgents, mode, design, tokenBudget, maxMinutes, onCreated } = {}) {
     const previous = this.get(id);
     if (previous.alive && previous.phase !== 'idle') throw new Error(`swarm ${id} is still running; steer it instead of resuming`);
     // A finished swarm in this same server still holds its idle runtime; end it so one team owns the workspace.
@@ -1092,8 +1297,15 @@ export class SwarmManager {
       : nextDesign !== Boolean(previous.spec.design) ? 'the design flag changed, so a new Lead was briefed for it'
         : !previous.prompts.length ? 'the previous swarm never started its Lead'
           : null;
+    // Limits count from zero for the continuation; a new value replaces the old, and 0 lifts it.
+    const { tokenBudget: _oldBudget, maxMinutes: _oldMinutes, ...carried } = previousSpec;
+    const limits = {
+      ...(tokenBudget === undefined ? (_oldBudget ? { tokenBudget: _oldBudget } : {}) : limitsOf(tokenBudget, 0)),
+      ...(maxMinutes === undefined ? (_oldMinutes ? { maxMinutes: _oldMinutes } : {}) : limitsOf(0, maxMinutes)),
+    };
     const spec = {
-      ...previousSpec,
+      ...carried,
+      ...limits,
       ...(skillRequests.length ? { skillRequests } : {}),
       swarmId: newId(),
       // The previous worktree (or plain workspace) already holds the work; never create another.
@@ -1109,10 +1321,16 @@ export class SwarmManager {
         ...(seedReason ? { seedReason } : { sessionId: previous.rootSessionId }),
       },
     };
+    this.#admit(spec.swarmId);
     const swarm = new Swarm(spec, { launch: this.launch, dotbot: this.dotbot, previous });
     swarm.branch = previous.branch;
     this.swarms.set(swarm.id, swarm);
-    await swarm.start();
+    onCreated?.(swarm);
+    try {
+      await swarm.start();
+    } catch (error) {
+      throw Object.assign(error, { swarmId: swarm.id });
+    }
     return swarm;
   }
 
