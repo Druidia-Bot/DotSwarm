@@ -7,6 +7,8 @@ const KEEP_TOOL_NAMES = 12;
 const KEEP_ERRORS = 10;
 const KEEP_MAIL = 30;
 const TEXT_CAP = 4000;
+// The Lead's latest message is its report, and the end of a report is its Handoff: kept whole.
+const LEAD_TEXT_CAP = 24_000;
 
 const SIGNIFICANT = new Set([
   'team/member', 'team/task', 'team/message/queued', 'team/message/delivered',
@@ -29,6 +31,27 @@ function describeTurnError(turn, error) {
   return `Lead turn ${turn ?? '?'} ended in an error: ${error?.message ?? 'no message'}${detail ? ` (${detail})` : ''}`;
 }
 
+/** 'quota' when a provider error means the account is out of balance, 'rate-limit' when it is being throttled, else null. */
+export function troubleKind(error) {
+  if (!error) return null;
+  if (error.code === 'QUOTA' || error.status === 402) return 'quota';
+  if (error.code === 'RATE_LIMIT' || error.status === 429) return 'rate-limit';
+  return null;
+}
+
+/**
+ * Whether a runtime notification shows the provider pushing back, for any member: a retry the
+ * harness scheduled after a rate limit, or a turn that ended on one or on an empty balance.
+ * @returns {'rate-limit' | 'quota' | null}
+ */
+export function providerTrouble(notification) {
+  if (notification?.method !== 'session.event') return null;
+  const event = notification.params?.event;
+  if (event?.type === 'llm/retry') return troubleKind(event.data?.failure);
+  if (event?.type === 'turn/end' && event.data?.reason?.kind === 'error') return troubleKind(event.data.reason.error);
+  return null;
+}
+
 export class SwarmState extends EventEmitter {
   constructor(rootSessionId) {
     super();
@@ -49,6 +72,10 @@ export class SwarmState extends EventEmitter {
     this.lastRootTurnEnd = null;
     // The error that ended the Lead's latest turn, until the Lead starts another turn.
     this.leadTurnError = null;
+    // The Lead's latest message in full; `messages` keeps only the start of each.
+    this.leadText = '';
+    // 'quota' or 'rate-limit' when that error was the provider pushing back, which says nothing about the work.
+    this.leadTurnTrouble = null;
     this.#session(rootSessionId).name = 'lead';
     this.#session(rootSessionId).role = 'lead';
   }
@@ -78,7 +105,7 @@ export class SwarmState extends EventEmitter {
       s.status = params.status;
       if (params.sessionId === this.rootSessionId) {
         this.rootStatus = params.status;
-        if (params.status === 'running') this.leadTurnError = null;
+        if (params.status === 'running') { this.leadTurnError = null; this.leadTurnTrouble = null; }
       }
       significant = true;
     } else if (method === 'subagent.started') {
@@ -169,6 +196,7 @@ export class SwarmState extends EventEmitter {
         const text = textOf(data.message?.content);
         if (text) {
           s.messages.push({ time: event.time ?? null, turn: data.turn, text: text.slice(0, TEXT_CAP) });
+          if (sessionId === this.rootSessionId) this.leadText = text.slice(0, LEAD_TEXT_CAP);
           if (s.messages.length > KEEP_MESSAGES) s.messages.shift();
         }
         if (data.usage) {
@@ -208,6 +236,7 @@ export class SwarmState extends EventEmitter {
         if (sessionId === this.rootSessionId) {
           this.lastRootTurnEnd = data.reason?.kind ?? null;
           this.leadTurnError = data.reason?.kind === 'error' ? describeTurnError(data.turn, data.reason.error) : null;
+          this.leadTurnTrouble = data.reason?.kind === 'error' ? troubleKind(data.reason.error) : null;
         }
         return true;
       default:
@@ -237,8 +266,7 @@ export class SwarmState extends EventEmitter {
   }
 
   lastLeadText() {
-    const lead = this.sessions.get(this.rootSessionId);
-    return lead?.messages.at(-1)?.text ?? '';
+    return this.leadText;
   }
 
   roster() {

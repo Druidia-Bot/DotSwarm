@@ -1,40 +1,11 @@
 // Append-only shared findings ledger: one JSONL file per swarm.
 import fs from 'node:fs';
 import path from 'node:path';
+import { withLock } from './lock.mjs';
 
-const LOCK_WAIT_MS = 4000;
-const LOCK_STALE_MS = 10_000;
-const sleepCell = new Int32Array(new SharedArrayBuffer(4));
-
-/**
- * Run fn while holding <file>.lock. The team's ledger server and the coordinator's server both
- * append to one ledger, so numbering a row needs a lock across processes. A lock nobody released
- * (a killed process) is taken over once it is stale; if the lock cannot be had in time the finding
- * is written anyway, because losing it is worse than a duplicate id.
- */
-function withLock(file, fn) {
-  const lock = `${file}.lock`;
-  const deadline = Date.now() + LOCK_WAIT_MS;
-  let held = false;
-  while (!held) {
-    try {
-      fs.closeSync(fs.openSync(lock, 'wx'));
-      held = true;
-    } catch (error) {
-      if (!['EEXIST', 'EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
-      try {
-        if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) { fs.rmSync(lock, { force: true }); continue; }
-      } catch { /* released between the two calls */ }
-      if (Date.now() > deadline) break;
-      Atomics.wait(sleepCell, 0, 0, 5 + Math.floor(Math.random() * 15));
-    }
-  }
-  try {
-    return fn();
-  } finally {
-    if (held) try { fs.rmSync(lock, { force: true }); } catch { /* best effort */ }
-  }
-}
+// The team's ledger server and the coordinator's server both append to one ledger, so numbering a
+// row needs a lock across processes. If the lock cannot be had in time the finding is written
+// anyway, because losing it is worse than a duplicate id.
 
 export const FINDING_TYPES = ['discovery', 'warning', 'failure', 'decision', 'question', 'result', 'steer'];
 

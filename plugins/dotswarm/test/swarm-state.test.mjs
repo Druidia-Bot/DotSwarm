@@ -86,3 +86,38 @@ test('tool errors are counted past the size of the recent list', () => {
   assert.equal(s.errorTotal(), 30);
   assert.equal(s.errorTotal(new Set(['FS_NOT_FOUND'])), 25);
 });
+
+test('provider pushback is recognised from any member\'s events', async () => {
+  const { providerTrouble, troubleKind } = await import('../src/swarm-state.mjs');
+  const event = (type, data) => ({ method: 'session.event', params: { sessionId: 'any', event: { type, data } } });
+  assert.equal(providerTrouble(event('llm/retry', { failure: { code: 'RATE_LIMIT' } })), 'rate-limit');
+  assert.equal(providerTrouble(event('llm/retry', { failure: { code: 'TRANSPORT' } })), null, 'an ordinary retry is not pushback');
+  assert.equal(providerTrouble(event('turn/end', { reason: { kind: 'error', error: { code: 'QUOTA', status: 402 } } })), 'quota');
+  assert.equal(providerTrouble(event('turn/end', { reason: { kind: 'error', error: { code: 'UNKNOWN', status: 429 } } })), 'rate-limit');
+  assert.equal(providerTrouble(event('turn/end', { reason: { kind: 'error', error: { code: 'INVALID_REQUEST', status: 400 } } })), null);
+  assert.equal(providerTrouble(event('turn/end', { reason: { kind: 'completed' } })), null);
+  assert.equal(providerTrouble({ method: 'session.status', params: {} }), null);
+  assert.equal(troubleKind(undefined), null);
+
+  // The Lead's own turn ending on it is remembered until its next turn starts.
+  const state = new SwarmState('root');
+  state.apply({ method: 'session.event', params: { sessionId: 'root', event: { type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: { message: 'Insufficient Balance', code: 'QUOTA', status: 402 } } } } } });
+  assert.equal(state.leadTurnTrouble, 'quota');
+  state.apply({ method: 'session.status', params: { sessionId: 'root', status: 'running' } });
+  assert.equal(state.leadTurnTrouble, null);
+});
+
+test('the Lead\'s latest message is kept whole, so a long report keeps its Handoff', () => {
+  const state = new SwarmState('root');
+  const report = `## Summary\nDone.\n## Changes\n${'- a change\n'.repeat(900)}## Verification\nok\n## Unresolved\nNone\n## Handoff\nRead queue.mjs first.`;
+  assert.ok(report.length > 9000);
+  const say = (sessionId, text) => state.apply({ method: 'session.event', params: { sessionId, event: { type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text }] } } } } });
+  say('root', report);
+  say('teammate', 'a teammate speaking does not replace it');
+  assert.equal(state.lastLeadText(), report);
+  assert.match(state.lastLeadText().slice(-40), /Read queue\.mjs first\.$/);
+  assert.equal(state.sessions.get('root').messages.at(-1).text.length, 4000, 'the per-message history stays capped');
+  say('root', 'A short follow-up.');
+  assert.equal(state.lastLeadText(), 'A short follow-up.');
+  assert.equal(new SwarmState('root').lastLeadText(), '');
+});

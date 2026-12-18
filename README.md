@@ -9,11 +9,13 @@ The subagents are plain agents of the host, so DotSwarm is useful with or withou
 ```
 Codex session (any model) = the coordinator
   ├─ plugin: dotswarm  (skill + zero-dependency MCP server)
-  │    └─ one dsh runtime per swarm   (profile "swarm" = dsh-base + sdk-app, Team mode on)
-  │         ├─ Team Lead (Flash)       works solo or delegates, reviews, reports
-  │         ├─ teammates (Flash)       optional, each with a specific assignment
-  │         ├─ task board + messages   upstream Agent Teams (durable, in the Lead session log)
-  │         └─ findings ledger         DotSwarm, over MCP, one JSONL per swarm
+  │    ├─ one dsh runtime per swarm   (profile "swarm" = dsh-base + sdk-app, Team mode on)
+  │    │    ├─ Team Lead (Flash)       works solo or delegates, reviews, reports
+  │    │    ├─ teammates (Flash)       optional, each with a specific assignment
+  │    │    ├─ task board + messages   upstream Agent Teams (durable, in the Lead session log)
+  │    │    └─ findings ledger         DotSwarm, over MCP, one JSONL per swarm
+  │    ├─ job queues                   one swarm per job, a few at a time, leased and retried
+  │    └─ machine-wide limits          runtime slots, token and time caps, provider hold, halt switch
   └─ subagents (installed with the plugin, own context, no DeepSeek needed)
        ├─ dotswarm-designer  taste: direction, design systems, brand, first instances
        ├─ dotswarm-imager    generates images from a written specification
@@ -71,7 +73,7 @@ Then start a new Codex session (open sessions keep the old version) and ask it t
 
 | Tool | Purpose |
 |---|---|
-| `swarm_start` | `mode` `brief` (read and condense into `brief.md`), `build` (work a spec fully determines), `verify` (check, fix mechanical defects, escalate judgment), or `refactor`; objective, plan, acceptance criteria, context packet, absolute workspace, `max_agents`, `isolate`, `design`, `brief_words`, model and effort |
+| `swarm_start` | `mode` `brief` (read and condense into `brief.md`), `build` (work a spec fully determines), `verify` (check, fix mechanical defects, escalate judgment), or `refactor`; objective, plan, acceptance criteria, context packet, absolute workspace, `max_agents`, `isolate`, `design`, `brief_words`, model and effort; `token_budget` and `max_minutes` are limits DotSwarm enforces by stopping the runtime |
 | `swarm_status` | compressed state; `wait_ms` blocks until the swarm needs you (plan, question, failure, warning or tool-error burst, idle/stopped/failed) and `wake` names the reason; idle means the Lead and every teammate have stopped; `wake_on: "any"` wakes on every change; `since_finding` returns only new ledger entries; lists open questions (those marked `blocking` have a team member stopped on them), filtered tool errors, and a cost line |
 | `swarm_answer` | answer an open question by its finding id: a question a member asked through the runtime is answered straight back to that member (`selected` for options, `text` otherwise), an approval request from a sandboxed swarm takes `decision` allow or reject for one operation, and any other open question goes to the Lead as a steer |
 | `swarm_steer` | one instruction to the Lead, delivered as its next turn and immediately as a ledger entry |
@@ -79,7 +81,12 @@ Then start a new Codex session (open sessions keep the old version) and ask it t
 | `swarm_inspect` | drill into `tasks`, `findings`, `roster`, `mail` (messages members sent each other), `errors`, `lead`, `member:<name>`, `events`, `prompts` |
 | `swarm_result` | the Lead's report split into Summary, Changes, Verification, Unresolved, Handoff; `ledger.open` (warnings and failures nobody answered); `readFirst` (changed gates, scripts, config, schema, forms, auth); `git diff --stat`; for a swarm in a worktree, `git.patch` (one patch of everything the team changed) and `git.apply` (the command that applies it to your checkout); `ownerQuestions` (every question for the owner at an approval gate, numbered and complete); and writes `handoff.md` so the next stage can start in a fresh session |
 | `swarm_stop` | shut the runtime down; workspace changes stay. `remove_worktree: true` also deletes the swarm's worktree and branch once its patch is applied |
-| `swarm_resume` | Continue a detached or finished swarm in the same workspace. With mode and design unchanged, the Lead can reopen its session and restart any teammates it still needs. If the session cannot reopen or either setting changes, a new Lead gets the previous board, ledger, and last report. `resumed` says which happened and why. An idle swarm is stopped first. A swarm another live server owns cannot be resumed here. |
+| `swarm_resume` | Continue a detached or finished swarm in the same workspace. With mode and design unchanged, the Lead can reopen its session and restart any teammates it still needs. If the session cannot reopen or either setting changes, a new Lead gets the previous board, ledger, and last report. `resumed` says which happened and why. An idle swarm is stopped first. A swarm another live server owns cannot be resumed here. `token_budget` and `max_minutes` replace the limits for the continuation, which is how a swarm stopped at its budget carries on. |
+| `swarm_queue_add` | run many independent jobs as swarms in parallel: one small swarm per job (each build or refactor job in its own worktree), `concurrency` at a time, retried up to `max_attempts`, each capped by `token_budget` and `max_minutes`; omit `queue_id` to create a queue, pass it to add jobs |
+| `swarm_queue_status` | compressed state of a queue; `wait_ms` blocks until it needs you and `wake` names the reason (`question`, `job-failed`, `provider-quota`, `drained`, `halted`, `stopped`, `driven-elsewhere`, `timeout`); `since_seq` reports each ended job once, 20 rows at most per call; called with a `queue_id` whose server process is gone, it takes the queue over |
+| `swarm_queue_merge` | apply finished jobs' patches to the checkout, checked one at a time so a patch that does not fit changes nothing and is listed with its reason; `redo_conflicts` sends those jobs back to be redone on the merged checkout |
+| `swarm_queue_stop` | cancel every job that has not finished, stop the running swarms, and optionally remove job worktrees; finished jobs keep their patches |
+| `swarm_halt` | the kill switch: stops every swarm in every DotSwarm server process on the machine and lets nothing start until it is lifted |
 | `swarm_list` | the most recent swarms (25 unless `limit` says otherwise), including detached ones and `owned-elsewhere` ones still running in another server process |
 | `swarm_setup`, `swarm_doctor` | install the runtime into the data directory; report health |
 
@@ -94,6 +101,30 @@ The swarm runs the requested checks and relevant existing project checks. A warn
 For visual review, set `design: true`. The swarm inspects affected screens at 390x844 and 1440x900, captures them again after fixes, and keeps screenshots outside the repository.
 
 In a git repository, `brief` and `verify` run in your checkout by default. The `build` and `refactor` modes default to a worktree under the data directory on branch `swarm/<id>`. The worktree starts from your checkout as it stands, including uncommitted changes, deletions, and untracked files, but excluding ignored files. DotSwarm commits that starting point on the swarm branch. The team leaves its own edits uncommitted. Use the `git apply` command from `swarm_result` to bring those edits into your checkout from `changes.patch`. Then `swarm_stop` with `remove_worktree: true` deletes the worktree and the branch. Pass `isolate: false` to work directly in the checkout.
+
+### Running many swarms at once
+
+A team stays small on purpose: a Lead and up to seven teammates on one checkout is where coordination still works. To put dozens of agents on a job, run many small swarms instead of one large team. `swarm_queue_add` takes a list of jobs that do not need each other and runs one swarm per job:
+
+- **Queue.** Jobs live in `<data dir>/queues/<id>/queue.json`. A job is leased to the server process running it and the lease is renewed while its swarm is alive. When the swarm's runtime dies the job goes back and is tried again, up to `max_attempts` (default 2); a retry continues in the same worktree (or checkout, when the job runs in place), reopening the previous attempt's Lead session when it can, so work on disk is kept. When the server process itself goes away the leases expire within a minute, and the next session to call `swarm_queue_status` with its `queue_id` takes the queue over. A job that spent its token or time limit is not retried.
+- **Fan-out.** `concurrency` (default 4) swarms run at once, up to the machine's limit on open runtimes (8; raise it with `DOTSWARM_MAX_SWARMS` when the computer has the memory for more). In a git repository each build or refactor job works in its own worktree by default (`isolate: false` works in place) and is told which paths are its own (`write_scopes`), so the patches apply side by side; `brief` and `verify` jobs run in place by default. A finished swarm has its result recorded and its runtime stopped, and the next job starts.
+- **Merge.** `swarm_queue_merge` applies the finished patches to your checkout in job order. Each is checked before it is applied, so one that does not fit leaves the checkout untouched and is listed with the reason and the path of its patch. With `redo_conflicts` those jobs go back into the queue and are redone on the checkout as it stands after the merge. Nothing is committed, and a job whose changes could not be collected keeps its worktree.
+- **Waiting.** `swarm_queue_status` with `wait_ms` holds the coordinator through routine progress, as `swarm_status` does for one swarm. A question from any job is answered with `swarm_answer`, using the swarm id and question id the status lists.
+
+### Limits DotSwarm enforces
+
+The harness has no token cap, no teammate cap, and no request throttle of its own, and a line in the Lead's prompt is not a limit. These are enforced by the server process that owns each runtime:
+
+| Limit | Default | What happens |
+|---|---|---|
+| `token_budget` per swarm | none for `swarm_start`; 200 million per queue job | counts every token the team puts through the provider (prompt, cached prompt, output). At 80 percent the Lead is told to wrap up; at the limit the runtime is stopped and `stoppedBy` says why. `swarm_resume` continues it, with a larger budget if you give one |
+| `max_minutes` per swarm | none for `swarm_start`; 120 per queue job | counts time spent working, not time sitting finished or waiting for an answer |
+| open runtimes on the machine | 8 (`DOTSWARM_MAX_SWARMS`) | counted across every DotSwarm server process. `swarm_start` is refused when they are all in use; a queue waits for a free one |
+| provider pushback | automatic | a rate limit reported by any swarm holds new jobs back for 20 seconds (doubling each time it recurs, to 160 at most) and halves queue concurrency each time, until DeepSeek has been quiet for ten minutes. An empty balance holds new jobs for ten minutes, then twenty, then thirty, and costs the waiting jobs no attempts |
+| teammates per swarm | `max_agents` | the harness cannot refuse a teammate, so the Lead is told once, by DotSwarm, when it goes over; a `token_budget`, when set, bounds what an oversized team can spend |
+| halt | off | `swarm_halt` with `on: true`, or `npm run halt` in `plugins/dotswarm`, stops every running swarm on the machine within seconds and refuses every start until `swarm_halt` with `on: false` or `npm run unhalt`. Work on disk stays and queued jobs keep their place |
+
+Set `DOTSWARM_TOKEN_BUDGET` and `DOTSWARM_MAX_MINUTES` to give every new swarm a default limit, including ones started with `swarm_start`; `swarm_resume` keeps the previous limit unless you pass a new one. The defaults for queue jobs come from 243 real swarm logs: half used under 32 million tokens, nine in ten under 140 million, and almost all of that is cached prompt reads.
 
 ### Optional: DotBot skills
 
@@ -137,7 +168,9 @@ On Claude Code the designer (`opus`) and the writer (`sonnet`) ship as plugin ag
 |---|---|
 | Agent loop, tools, sandbox, sessions and their resume, the task board, named subagents, `send_message`, `wait_agent`, web search | DeepSeek Harness (`@deepseek-ai/dsh`, pinned, installed into the data directory at setup); Agent Teams is part of its base bundle |
 | Stdio JSON-RPC client for the harness SDK protocol, including the questions and approval requests the runtime sends back | `src/dsh-client.mjs` |
-| Swarm lifecycle, event folding, compressed status, persistence, resume, worktrees | `src/swarm.mjs`, `src/swarm-state.mjs` |
+| Swarm lifecycle, event folding, compressed status, persistence, resume, worktrees, per-swarm limits | `src/swarm.mjs`, `src/swarm-state.mjs` |
+| Job queue with leases and retries; the runner that turns jobs into swarms and merges their patches | `src/queue.mjs`, `src/queue-runner.mjs` |
+| Machine-wide limits: runtime slots, provider hold, halt switch | `src/control.mjs`, `src/lock.mjs` |
 | Lead prompt, worker protocol, review standard, quality bar, brief, verify, design, and refactor sections, report format | `src/prompt.mjs` |
 | Result digest, risky-file list, and `handoff.md` | `src/digest.mjs` |
 | Findings ledger and its MCP server | `src/findings.mjs`, `src/findings-server.mjs` |
@@ -148,16 +181,17 @@ On Claude Code the designer (`opus`) and the writer (`sonnet`) ship as plugin ag
 
 The generated harness home disables telemetry, the upstream session-log contributor, and plugin-inventory contributions. The team works from the instruction files of the workspace it is given (`AGENTS.md`, `CLAUDE.md`); it does not load your personal instructions or skills from `~/.agents`, because its agents home is an empty directory inside the data directory.
 
-A team runs with full access by default and reads material nobody has vetted, so it does not inherit your secrets. Environment variables whose names look like credentials (`*_API_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_ACCESS_KEY`, `*_PRIVATE_KEY`, `*_CREDENTIALS`) are withheld from the runtime; only `DEEPSEEK_API_KEY` passes. If a build the team runs needs one (an `NPM_TOKEN` for a private registry, a deploy token), name it in `DOTSWARM_ENV_ALLOW` as a comma-separated list, or set it to `*` to pass everything as before. `swarm_doctor` lists the names it withholds, never the values. Each swarm writes `<data dir>/swarms/<id>/` with the Lead prompt, an `events.jsonl` of every runtime notification, the findings ledger, screenshots, and its state.
+A team runs with full access by default and reads material nobody has vetted, so it does not inherit your secrets. Environment variables whose names look like credentials (`*_API_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_ACCESS_KEY`, `*_PRIVATE_KEY`, `*_CREDENTIALS`) are withheld from the runtime; only `DEEPSEEK_API_KEY` passes. If a build the team runs needs one (an `NPM_TOKEN` for a private registry, a deploy token), name it in `DOTSWARM_ENV_ALLOW` as a comma-separated list, or set it to `*` to pass everything as before. `swarm_doctor` lists the names it withholds, never the values. Each swarm writes `<data dir>/swarms/<id>/` with the Lead prompt, an `events.jsonl` of every runtime notification, the findings ledger, screenshots, and its state. Each queue writes `<data dir>/queues/<id>/queue.json`, and `<data dir>/control/` holds the halt switch, one small file per open runtime, and the provider hold.
 
-DeepSeek charges for each team member. Its web searches carry no per-search fee. To limit the coordinator's cost, the skill encourages working in batches, reading summaries, and waiting on `swarm_status` instead of polling. Set `DOTSWARM_PRICE_INPUT_PER_M` and `DOTSWARM_PRICE_OUTPUT_PER_M` (USD per million tokens) for a dollar estimate in the cost line, and `DOTSWARM_PRICE_CACHE_READ_PER_M` to include prompt tokens served from the provider cache, which bill at their own lower rate.
+DeepSeek charges for each team member, and a queue multiplies that by its concurrency; see [Limits DotSwarm enforces](#limits-dotswarm-enforces) for the caps and the halt switch. Its web searches carry no per-search fee. To limit the coordinator's cost, the skill encourages working in batches, reading summaries, and waiting on `swarm_status` instead of polling. Set `DOTSWARM_PRICE_INPUT_PER_M` and `DOTSWARM_PRICE_OUTPUT_PER_M` (USD per million tokens) for a dollar estimate in the cost line, and `DOTSWARM_PRICE_CACHE_READ_PER_M` to include prompt tokens served from the provider cache, which bill at their own lower rate.
 
 ## Development
 
 ```bash
 cd plugins/dotswarm
 npm install            # test dependencies only
-npm test               # fake runtime: client, folding, findings server, plugin launcher, swarm lifecycle, questions, approvals, resume
+npm test               # fake runtime: client, folding, findings server, plugin launcher, swarm lifecycle, questions, approvals, resume, limits, queues
+npm run halt           # the kill switch from outside any session; npm run unhalt lifts it
 npm run setup          # real dsh into the data directory
 npm run doctor
 npm run smoke:live     # spends tokens: one-teammate swarm creating a file in a temp dir, then stopped and reopened
@@ -168,8 +202,12 @@ npm run monitor        # replay any swarm's log from outside the server
 
 - A worktree starts without anything git ignores: `node_modules`, build output, and `.env` files are not copied, so a build swarm installs dependencies before it can build.
 - An idle team keeps its runtime open until `swarm_stop` or the end of the session; worktrees and `swarm/<id>` branches stay until `swarm_stop` with `remove_worktree: true`.
-- A team is one process on one shared checkout, with advisory write scopes and no automatic release of a task its owner abandoned. The harness itself is a release candidate, pinned to the exact version this release was tested with.
+- A team is one process on one shared checkout, with advisory write scopes and no automatic release of a board task its owner abandoned; that is why fan-out goes through a queue of small swarms, where a job is leased and comes back when its swarm dies. The harness itself is a release candidate, pinned to the exact version this release was tested with.
+- A queue runs on this one machine. Every swarm is a Node process; in a git repository each isolated swarm gets its own worktree (the default for build and refactor), and a worktree starts without `node_modules`, so the practical ceiling is memory and disk well before the limit on open runtimes. Queues, leases, and limits are files in the data directory: they coordinate the server processes on one computer, not several computers.
+- Isolated queue jobs cannot see each other; jobs that run in place share the checkout. Work where one piece needs another's result belongs in one swarm, or in a second queue after the first is merged.
+- A limit is checked as usage is reported, so a swarm overshoots its token budget by the responses already in flight. A stopped swarm keeps what it wrote but no turn that was running continues.
+- Provider throttling is reactive: DotSwarm cannot meter the harness's requests, so its queues start fewer swarms after DeepSeek pushes back rather than preventing the pushback. Inside a runtime the harness retries a throttled request itself.
 - No mid-turn cancel exists in the SDK protocol; `swarm_stop` ends the runtime. Inside a team the Lead can stop one teammate's turn.
 - A restart ends every turn that was running. The reopened Lead has its history, the board, and the ledger, and can restart a teammate with a message. When the session cannot be reopened, or you change the mode or the design flag, a new Lead is seeded from the old record instead.
-- The teammate budget is an instruction to the Lead, not a limit the runtime enforces; `swarm_status` reports when it is exceeded.
+- The harness has no teammate limit to set, so `max_agents` cannot be refused at the moment a Lead exceeds it. DotSwarm tells the Lead once, `swarm_status` reports it, and a token or time limit, when set, is the hard stop.
 - The default permission mode is full access; the objective's boundaries are what keep the team out of other repositories. `workspace-write` is usable but costs coordinator turns. Measured on Windows with harness 0.2.2-rc.5: a native binary such as esbuild runs inside the sandbox, `npm install` needs one approval because npm's cache is outside the workspace, and a Node script that starts a child process through `cmd.exe` is still refused (`spawnSync cmd.exe EPERM`), which breaks test runners and build tools that work that way. Each approval is a question to the coordinator, answered with `swarm_answer`.

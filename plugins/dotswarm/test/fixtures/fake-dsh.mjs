@@ -4,7 +4,14 @@
 // Modes via FAKE_DSH_MODE: normal | exit-early | hang-shutdown | reject-initialize | turn-error |
 // ask (a member asks two questions) | approval (a member asks to leave the sandbox) |
 // no-resume (session/resume is refused) | no-wait (session/wait is not implemented) |
-// slow-teammate (the Lead goes idle while its teammate is still working).
+// slow-teammate (the Lead goes idle while its teammate is still working) | die-mid-turn (the runtime
+// exits during the Lead's first turn) | quota (the Lead's first turn ends on an empty balance) |
+// rate-limit (the harness retries a throttled request, then carries on) | hold (the Lead's first
+// turn never ends) | no-report (the Lead stops without its final report).
+// A prompt containing "FAKE_WRITE <path> <word>" makes the team write that word to that file in the
+// workspace, so a test can tell one job's patch from another's.
+import fs from 'node:fs';
+import path from 'node:path';
 import readline from 'node:readline';
 
 const mode = process.env.FAKE_DSH_MODE ?? 'normal';
@@ -23,6 +30,7 @@ let promptCount = 0;
 let capabilities = {};
 let approvalRequests = false;
 let resumed = false;
+let cwd = process.cwd();
 // Work in flight, and the session/wait requests held until it is over.
 let busy = 0;
 const waiters = [];
@@ -82,6 +90,30 @@ async function runTurn(sessionId, messageId, text) {
     notify('session.status', { sessionId, status: 'idle' });
     return;
   }
+  if (mode === 'quota' && promptCount === 1) {
+    const failure = { message: 'Insufficient Balance', code: 'QUOTA', status: 402, requestId: 'req-2' };
+    event(sessionId, 'turn/end', { turn: 1, reason: { kind: 'error', error: failure } });
+    notify('session.status', { sessionId, status: 'idle' });
+    return;
+  }
+  for (const [, file, word] of text.matchAll(/FAKE_WRITE (\S+) (\S+)/g)) {
+    const target = path.join(cwd, file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, `${word}\n`);
+  }
+  if (mode === 'die-mid-turn' && promptCount === 1 && !resumed) {
+    process.stderr.write('fake dsh: crashed mid-turn\n');
+    process.exit(7);
+  }
+  if (mode === 'hold' && promptCount === 1 && !resumed) return new Promise(() => {});
+  if (mode === 'rate-limit' && promptCount === 1) {
+    event(sessionId, 'llm/retry', { retryId: 'r1', turn: 1, step: 1, provider: 'deepseek-official', mode: 'normal', retry: 1, maxRetries: 5, delayMs: 500, failure: { message: 'Too Many Requests', code: 'RATE_LIMIT', status: 429 } });
+    event(sessionId, 'llm/retry-started', { retryId: 'r1' });
+  }
+  if (mode === 'no-report' && promptCount === 1 && !resumed) {
+    leadReplies(sessionId, 'I looked around.');
+    return;
+  }
   let summary = 'All done.';
   const first = promptCount === 1 && !resumed;
   if (first) {
@@ -132,6 +164,7 @@ lines.on('line', (line) => {
       return;
     }
     capabilities = params.capabilities ?? {};
+    cwd = params.cwd ?? cwd;
     approvalRequests = params.approvalRequests === true;
     process.stderr.write(`fake dsh: initialized cwd=${params.cwd} model=${params.model}\n`);
     out({ jsonrpc: '2.0', id, result: { serverInfo: { name: 'deepseek-harness-sdk-runtime', version: '0.0.1' } } });

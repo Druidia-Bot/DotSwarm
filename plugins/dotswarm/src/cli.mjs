@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// setup | doctor | smoke --live [workspace] | profile-dump
+// setup | doctor | smoke --live [workspace] | profile-dump | halt [reason] | unhalt
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PROFILE_NAME } from './config.mjs';
+import { clearHalt, clearProviderHold, liveSlots, setHalt } from './control.mjs';
 import { runDsh } from './profile.mjs';
 import { runDoctor, runSetup } from './setup.mjs';
 import { SwarmManager } from './swarm.mjs';
@@ -81,12 +82,20 @@ try {
     else console.log('\nSetup complete.');
   } else if (command === 'smoke') {
     await smoke();
+  } else if (command === 'halt') {
+    // The kill switch from outside any session: every server process on this machine sees the file.
+    const halt = setHalt(positional.join(' ') || 'halted from the command line');
+    console.log(`DotSwarm is halted since ${halt.since}. ${liveSlots().length} running swarm(s) stop within seconds; nothing starts until: npm run unhalt`);
+  } else if (command === 'unhalt') {
+    const was = clearHalt();
+    clearProviderHold();
+    console.log(was ? `The halt set at ${was.since} is lifted. Queues carry on; continue a stopped swarm with swarm_resume.` : 'DotSwarm was not halted.');
   } else if (command === 'profile-dump') {
     const r = await runDsh(['--profile', PROFILE_NAME, '--dump-config'], { timeout: 120_000 });
     process.stdout.write(r.stdout);
     process.stderr.write(r.stderr);
   } else {
-    console.log('usage: node src/cli.mjs <setup [--reinstall]|doctor|smoke --live [workspace]|profile-dump>');
+    console.log('usage: node src/cli.mjs <setup [--reinstall]|doctor|smoke --live [workspace]|profile-dump|halt [reason]|unhalt>');
   }
 } catch (error) {
   console.error(error.message);

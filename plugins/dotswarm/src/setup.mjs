@@ -5,8 +5,9 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import {
   DEFAULTS, DSH_PACKAGE, DSH_VERSION, MIN_NODE, dataDir, deepseekKeySource, dshBin, dshCurrent, dshHome,
-  dshInstalled, harnessDir, harnessLockFile, installedDshVersion, keyFile, nodeSupported, profileDir, withheldEnvNames,
+  dshInstalled, harnessDir, harnessLockFile, installedDshVersion, keyFile, maxSwarms, nodeSupported, profileDir, withheldEnvNames,
 } from './config.mjs';
+import { liveSlots, readHalt } from './control.mjs';
 import { agentsStatus, codexHome, installAgents } from './agents.mjs';
 import { profileCurrent, runDsh, verifyProfile, writeProfileFiles } from './profile.mjs';
 
@@ -123,6 +124,11 @@ export async function runDoctor({ agents: withAgents = true } = {}) {
   check('secrets withheld from the team', true, withheld.length
     ? `${withheld.join(', ')}; name any a build needs in DOTSWARM_ENV_ALLOW`
     : 'no other secret-looking variables in this environment');
+
+  const halt = readHalt();
+  check(`swarm runtimes open on this machine: ${liveSlots().length} of ${maxSwarms()}`, !halt, halt
+    ? `halted since ${halt.since}${halt.reason ? ` (${halt.reason})` : ''}; nothing starts until swarm_halt is called with on false`
+    : 'raise the limit with DOTSWARM_MAX_SWARMS');
 
   const key = deepseekKeySource();
   check('DEEPSEEK_API_KEY', Boolean(key), key ? `from ${key}` : `add DEEPSEEK_API_KEY=... to ${keyFile()}`);

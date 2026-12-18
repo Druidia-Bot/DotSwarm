@@ -108,3 +108,30 @@ test('brief and verify swarms get their own rules', () => {
   assert.match(verify, /If the work passes, finish without edits/);
   assert.match(verify, /existing project checks relevant to the work/);
 });
+
+test('a queue job is told it works beside others, and a limited swarm is told its limits', async () => {
+  const { buildLimitsSection, buildParallelSection } = await import('../src/prompt.mjs');
+  const base = { swarmId: 'sw-1', objective: 'Do X', maxAgents: 1, workspace: 'C:/ws' };
+  const plain = buildLeadPrompt(base);
+  assert.doesNotMatch(plain, /PARALLEL JOB|LIMITS\n/);
+
+  const job = buildLeadPrompt({ ...base, isolated: true, parallel: { queueId: 'q-1', jobId: 'j-007', writeScopes: ['src/a', 'docs/a.md'] }, tokenBudget: 2_000_000, maxMinutes: 45 });
+  assert.match(job, /PARALLEL JOB\nThis swarm is job j-007 of queue q-1\./);
+  assert.match(job, /Write only inside: src\/a, docs\/a\.md\. Another job's patch has to apply beside yours/);
+  assert.match(job, /must not wait for it/);
+  assert.match(job, /LIMITS\nThis swarm is stopped at 2,000,000 tokens across all members \(prompt, cached prompt, and output\) or 45 minutes of work, whichever comes first\. That is enforced outside this session/);
+  assert.match(buildParallelSection({ queueId: 'q', jobId: 'j' }), /Change only the files this objective names or plainly needs\./);
+  assert.doesNotMatch(buildLimitsSection({ maxMinutes: 10 }), /tokens/);
+  assert.match(buildReattachPrompt({ fromSwarmId: 'sw-old', maxAgents: 1, tokenBudget: 900 }), /stopped at 900 tokens[^\n]*The count starts again from zero now\./);
+});
+
+test('queue jobs that share one directory are told so, not that each has its own copy', async () => {
+  const { buildParallelSection } = await import('../src/prompt.mjs');
+  const parallel = { queueId: 'q-1', jobId: 'j-002', writeScopes: ['notes/b.md'] };
+  const shared = buildLeadPrompt({ swarmId: 'sw-1', objective: 'Check X', maxAgents: 1, workspace: 'C:/ws', mode: 'verify', parallel });
+  assert.match(shared, /PARALLEL JOB\nThis swarm is job j-002 of queue q-1\. Other swarms are working in this same directory at the same time\./);
+  assert.match(shared, /Write only inside: notes\/b\.md\. A file you did not change may change under you/);
+  assert.doesNotMatch(shared, /each in its own copy/);
+  assert.match(buildLeadPrompt({ swarmId: 'sw-1', objective: 'Do X', maxAgents: 1, workspace: 'C:/ws', isolated: true, parallel }), /each in its own copy/);
+  assert.match(buildParallelSection(parallel), /each in its own copy/, 'isolated unless told otherwise');
+});
