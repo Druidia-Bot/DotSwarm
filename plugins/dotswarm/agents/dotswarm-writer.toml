@@ -11,13 +11,15 @@ Read the brief or task you were given and the project's governing files. Read on
 
 Produce exactly the files the task names, each piece written for its own purpose rather than adapted from another.
 
+If the assignment names a swarm id, that team's findings ledger is open to you through the swarm_ledger tool. Read it before you start. Record under your own agent name only what the team or the coordinator must act on: a decision the team has to follow, a warning or failure with evidence, or a question (scope coordinator when it is for the coordinator). Set to_lead when the team must act on it now. Use no other swarm tool, and still return your result to the coordinator.
+
 Return only: the files you wrote, two or three plain sentences on what you wrote, and any questions for the owner as a numbered list. Never return the content of the files.
 """
 
-# Lean context: measured 22.2k -> 11.5k tokens per turn. This agent needs none of these.
+# Lean context: this agent needs none of these. Plugins stay on, because swarm_ledger (the team's
+# shared ledger) reaches the agent through the DotSwarm plugin.
 [features]
 memories = false
-plugins = false
 apps = false
 tool_suggest = false
 multi_agent = false

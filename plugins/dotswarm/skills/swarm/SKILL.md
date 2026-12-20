@@ -1,13 +1,27 @@
 ---
 name: swarm
-description: "Use DotSwarm for extensive reading, parallel work, bulk changes, independent verification, or when the user requests it. For a small task, do the work directly. Specialist subagents handle design, persuasive writing and image generation."
+description: "Use DotSwarm for extensive reading, parallel work, bulk changes, independent verification, or when the user requests it. For a small task, do the work directly. Use hybrid dispatch for extensive execution and native specialists for judgment, design, writing and images."
 ---
 
 ## Choose the smallest complete approach
 
-You are the coordinator. For a small, clear change, make it directly and check the result. If the user asks for a swarm, use one even for a small job. Keep architecture, scope, creative choices and final judgment with you.
+You are the coordinator. Keep all planning, scope, specialist routing, steering and acceptance with the strongest available session model. Do not hand off overall coordination to a Lead.
+
+For substantial work use `swarm_plan` with workspace and mode. Supply task ids, write_scopes, after dependencies, high_risk flags and specialist choices when useful. Review proposed groups, project trends and lessons as advice. Revise the plan yourself. Launch only the current group. Independent tasks with disjoint files can share a queue. Check and integrate each group before its dependents. If repeated attempts fail for the same reason, change the approach or escalate the specific blocker. For a small, clear change, make it directly and check the result. If the user asks for a swarm, use one even for a small job. Keep architecture, scope, creative choices and final judgment with you.
 
 Give every change a reason in the request or a concrete failure. Reuse the project's patterns. Prefer a direct edit or deletion to adding a layer. Keep required safeguards and project checks intact. Avoid speculative guards, fallback paths, abstractions, dependencies and validation scripts. Once the request is met and verified, stop.
+
+## Hybrid execution
+
+Keep the current session as coordinator throughout. Keep provider model settings separate from the coordinator. Never delegate overall planning, approvals, acceptance or integration to another session.
+
+1. Use `swarm_plan` with task ids, kinds, objectives, relevant context, acceptance_criteria and precise write_scopes for edits. Give dependencies in after. Mark consequential work high_risk. Keep unrelated host context out of provider tasks.
+2. Keep architecture and decision tasks here. Use build, refactor, brief and verify for expensive execution, analysis and bulk checks. Use verify with read_only for inspection. Reserve review for independent native judgment. Use design, writing and image for specialist work.
+3. For mixed work call `swarm_dispatch` once with only the current approved group. Remove dependencies only after you have verified and integrated them. Pass their relevant outputs to dependent tasks. Dispatch starts the provider jobs immediately. Do not start them again.
+4. For host action delegate, use your native agent tool with the returned agent name and assignment. For coordinate, do the work yourself. For image-specification, use an available image tool or request the asset. A blocked response lists pending work that never launched. Resolve the blocker or report the gap.
+5. Collect native results. For a host assignment with independentReview, send the actual deliverable to the named reviewer and evaluate the findings before integrating it. Use swarm_queue_status for the returned queueId. Read each swarm_review. If independentReview is present, give the named native reviewer that exact revision, criteria and artifact, then check its findings yourself. If unavailable, independently reproduce the material claims yourself. Include the observed results in independent_evidence. Only the coordinator records a verdict. Request changes on unresolved defects, merge accepted work and test the combined result before releasing the next group.
+
+Use the standalone tools for a single ordinary task, a specific runtime profile or deliberate in-place work. Provider edits use isolated git worktrees; native specialist work runs in the host workspace.
 
 ## Choose only the work you need
 
@@ -32,10 +46,10 @@ Then call `swarm_queue_status` with `wait_ms` of 300000 to 600000 and `since_seq
 - `question`: `questions` lists the job, swarm id and finding id. Answer with `swarm_answer`, blocking ones first.
 - `job-failed`: a job used up its attempts, hit its limit, or was cancelled; its row under `finished` says why. Decide whether to add a corrected job, do it yourself, or leave it.
 - `provider-quota`: the DeepSeek account is out of balance. Tell the user; the queue holds its jobs at no cost for ten minutes, then twenty, then thirty if it recurs, and retries after each hold.
-- `drained`: nothing is pending or running. Read the `finished` rows (the latest 20; `finishedOmitted` counts any older), inspect any that list `unresolved` items, then call `swarm_queue_merge`.
+- `drained`: nothing is pending or running. Read the `finished` rows (up to 20 at a time, repeat without waiting using latestSeq as since_seq while finishedOmitted is positive), read each patch job with `swarm_review` and record your verdict before calling `swarm_queue_merge`. A merge response with status `review` also lists outstanding swarm ids.
 - `halted`, `stopped`, `driven-elsewhere`: nothing more will happen from this session until that changes. `timeout` means `wait_ms` passed; `job-finished` is a wake only with `wake_on: "any"`, when a job finishes while the queue still has work.
 
-`swarm_queue_merge` applies the patches to your checkout in job order and reports `applied` and `conflicts`. A conflicting patch changes nothing. Call it again with `redo_conflicts: true` and those jobs are redone on the checkout as it now stands; wait and merge once more. Then run the project's checks on the merged checkout yourself or with one verify swarm: each job verified only its own piece. Finish with `swarm_queue_stop`.
+`swarm_queue_merge` applies only accepted patches to your checkout in job order and reports `applied` and `conflicts`. A conflicting patch changes nothing. Call it again with `redo_conflicts: true` and those jobs are redone on the checkout as it now stands; wait and merge once more. Then run the project's checks on the merged checkout yourself or with one verify swarm: each job verified only its own piece. Finish with `swarm_queue_stop`.
 
 After a restart, `swarm_queue_status` with no arguments lists the queues; calling it with a `queue_id` whose server is gone takes the queue over and its interrupted jobs are retried.
 
@@ -61,6 +75,10 @@ The default `permission_mode` is `danger-full-access`. In `workspace-write` or `
 
 ## Reviewing results
 
+A complete report is the Lead's claim. Inspect the actual diff or deliverable, compare checks with acceptance criteria and reproduce consequential claims independently. For high risk, commission an independent verify pass with a concrete counterexample, disjoint from the author. Check its evidence yourself. Never accept an unsupported claim.
+
+Use `swarm_review` with swarm_id alone to read saved evidence. Then provide swarm_id, revision, stage and your evidence. Use verified to record a check pending a decision, accepted to confirm both verification and acceptance, or changes_requested, with a reason when you can name one, to return work. Explain open issues in resolution. Accept only the reviewed revision. Add a short project-specific lesson when useful. Supply attention_minutes and overhead_usd only if known. To update cumulative costs alone, even on an interrupted attempt, pass swarm_id, revision and totals without stage. Review any redone job again. A queue merge requires acceptance for every job with a patch; a job with nothing to apply needs none. Check the combined result afterwards.
+
 Read the Lead's summary, verification, `openQuestions`, `ownerQuestions` and `ledger.open`. Check the scope of the diff and inspect relevant files when the risk or evidence warrants it. Look for unnecessary additions as well as missed requirements. Treat a warning as information. Act on evidence of an in-scope defect. Avoid launching a second swarm just to repeat passing checks.
 
 ## Specialist subagents
@@ -68,8 +86,11 @@ Read the Lead's summary, verification, `openQuestions`, `ownerQuestions` and `le
 Use your host's subagent tool to give a specialist the brief, relevant examples and exact files to produce. Hosts may namespace the agents as `dotswarm:<name>`. These agents return paths and a short summary. If one is missing, run `swarm_setup`.
 
 - `dotswarm-designer` handles visual direction, brand, the first instance of a page type and judging screenshots.
+- `dotswarm-reviewer` checks a specific revision independently and returns evidence without editing or accepting it.
 - `dotswarm-writer` handles prose where voice or persuasion matters.
 - `dotswarm-imager` generates raster images from a specification on hosts with image generation.
+
+The designer, reviewer and writer can use the team's own channel. When one works beside a running swarm or checks a swarm's result, put the swarm id in its assignment: it reads that team's findings ledger with `swarm_ledger`, records decisions, warnings, failures and questions there under its own name, and with `to_lead` sends an entry to the Lead as a message (a plain entry waits until the team next reads the ledger, which a Lead working alone may not do before it finishes). What it records shows up for you in `swarm_status` and `ledger.open`, and a question from it is an open question you answer with `swarm_answer`. It informs the team; scope changes are still yours to make with `swarm_steer`, and acceptance is still `swarm_review`. You can use `swarm_ledger` yourself to read a ledger or leave a note for the team without spending a Lead turn.
 
 ## Images
 
@@ -109,4 +130,4 @@ A swarm with phase `owned-elsewhere` is still running in another DotSwarm server
 
 ## Setup and failures
 
-The subagents need no DeepSeek key: when there is no key or the harness is missing, keep using `dotswarm-designer`, `dotswarm-imager`, and `dotswarm-writer`, and tell the user that swarms need a key. When a tool says setup is needed, or the user asks whether DotSwarm is ready, call `swarm_doctor`. If the runtime is missing, call `swarm_setup`; it installs the pinned DeepSeek Harness into the user's DotSwarm data directory. If the key is missing, tell the user the key file path from the doctor result and ask them to put `DEEPSEEK_API_KEY=...` in it themselves. Never ask for the key in chat and never write it anywhere. A `failed` phase includes the runtime's stderr tail in `error`.
+The subagents need no DeepSeek key: when there is no key or the harness is missing, keep using the available native specialists, and tell the user that swarms need a key. When a tool says setup is needed, or the user asks whether DotSwarm is ready, call `swarm_doctor`. If the runtime is missing, call `swarm_setup`; it installs the pinned DeepSeek Harness into the user's DotSwarm data directory. If the key is missing, tell the user the key file path from the doctor result and ask them to put `DEEPSEEK_API_KEY=...` in it themselves. Never ask for the key in chat and never write it anywhere. A `failed` phase includes the runtime's stderr tail in `error`.

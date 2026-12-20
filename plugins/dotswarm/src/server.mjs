@@ -3,6 +3,10 @@
 // A small set of tools; everything below them is the DeepSeek Harness Agent Teams runtime.
 import { DEFAULTS, LIMITS, MIN_NODE, VERSION, deepseekKeySource, dshCurrent, dshInstalled, keyFile, maxSwarms, nodeSupported } from './config.mjs';
 import { clearHalt, clearProviderHold, liveSlots, providerHold, readHalt } from './control.mjs';
+import { agentName, kinds, plan, specialists } from './planning.mjs';
+import { dispatch } from './hybrid.mjs';
+import { FINDING_TYPES } from './findings.mjs';
+import { review, reasons } from './outcomes.mjs';
 import { QueueManager } from './queue-runner.mjs';
 import { serveStdio } from './mcp.mjs';
 import { runDoctor, runSetup } from './setup.mjs';
@@ -17,12 +21,48 @@ const dotbot = await connectDotbot({ onSkip: (reason) => { dotbotSkipReason = re
 const manager = new SwarmManager({ dotbot });
 const queues = new QueueManager(manager);
 
-// Which subagents exist depends on the host, known once it initializes. A Codex host gets the three
-// .toml agents copied into its home; a host that loads plugin agents itself already has the designer
-// and the writer from this plugin, and cannot generate images.
+// Which subagents exist depends on the host, known once it initializes. A Codex host gets the four
+// .toml agents copied into its home. The other host loads namespaced plugin agents directly.
 let codexAgents = true;
 
 const TOOLS = [
+  {
+    name: 'swarm_plan',
+    description: 'Read local project experience and suggest parallel waves for coordinator approval. No execution. Use before substantial work or to inspect cost per accepted result.',
+    inputSchema: {
+      type: 'object', required: ['workspace'], additionalProperties: false,
+      properties: {
+        workspace: { type: 'string' }, mode: { type: 'string', enum: DEFAULTS.modes },
+        tasks: { type: 'array', maxItems: LIMITS.queueMaxJobs, items: {
+          type: 'object', required: ['id'], additionalProperties: false,
+          properties: {
+            id: { type: 'string' },
+            kind: { type: 'string', enum: kinds, description: 'Keep architecture and decisions here. Use review for native judgment, verify for bulk checks, brief for large research, build or refactor for implementation.' },
+            objective: { type: 'string' }, context: { type: 'string' },
+            acceptance_criteria: { type: 'array', items: { type: 'string' } }, after: { type: 'array', items: { type: 'string' } },
+            write_scopes: { type: 'array', items: { type: 'string' } }, read_only: { type: 'boolean' },
+            specialist: { type: 'string', enum: specialists }, high_risk: { type: 'boolean' },
+          },
+        } },
+      },
+    },
+  },
+  {
+    name: 'swarm_review',
+    description: 'Read a saved report by swarm_id. The coordinator alone records verified, accepted or changes_requested with the revision and evidence. Accept only after checking the evidence. Optional lessons stay local. Update cumulative supervision totals alone with id and revision, even for interrupted runs.',
+    inputSchema: {
+      type: 'object', required: ['swarm_id'], additionalProperties: false,
+      properties: {
+        swarm_id: { type: 'string' }, revision: { type: 'string' },
+        stage: { type: 'string', enum: ['verified', 'accepted', 'changes_requested'] },
+        independent_evidence: { type: 'string', maxLength: 2000, description: 'Separate reviewer findings or independent reproduction on this revision. Required for high-risk hybrid work.' },
+        evidence: { type: 'string', maxLength: 2000 }, resolution: { type: 'string', description: 'Disposition of any open issues.' },
+        reason: { type: 'string', enum: reasons }, lesson: { type: 'string', maxLength: 300 },
+        overhead_usd: { type: 'number', minimum: 0, description: 'Total coordinator and human cost for this run, excluding the swarm.' },
+        attention_minutes: { type: 'number', minimum: 0 },
+      },
+    },
+  },
   {
     name: 'swarm_start',
     description: 'Start a background swarm in an absolute workspace and return its swarm_id. Give it the outcome and scope. One task is enough. The Lead can work alone or delegate independent work. Choose only the mode you need.',
@@ -123,6 +163,25 @@ const TOOLS = [
     },
   },
   {
+    name: 'swarm_ledger',
+    description: 'The shared findings ledger of one swarm, the channel its team members use with each other. For the coordinator and for a subagent working beside the team or checking its result. Without message it reads the ledger, oldest first: pass since with the last id you saw. With message it records one finding under your own author name, as team members do. A question reaches the coordinator as an open question. The team sees a new entry when it next reads the ledger, which a Lead working alone may not do before it finishes: to_lead also delivers the entry to the Lead as its next turn, the way a teammate messages the lead. It informs the team and never changes scope or accepts work.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['swarm_id'],
+      properties: {
+        swarm_id: { type: 'string' },
+        message: { type: 'string', maxLength: 4000, description: 'Self-contained finding, concrete and short, with paths and evidence. Omit to read.' },
+        author: { type: 'string', description: 'Required with message: your own agent name, such as dotswarm-reviewer.' },
+        type: { type: 'string', enum: FINDING_TYPES.filter((t) => t !== 'steer'), description: 'Required with message. When reading, only entries of this type.' },
+        scope: { type: 'string', description: 'Required with message: the path prefix, module or topic concerned; coordinator for a question to the coordinator. When reading, only this scope.' },
+        to_lead: { type: 'boolean', description: 'With message: also wake the Lead with it. Use when the team must act on it now.' },
+        since: { type: 'string', description: 'When reading: the last finding id you saw, such as F-012.' },
+        limit: { type: 'integer', minimum: 1, maximum: 100, description: 'When reading: newest entries to return, 20 by default.' },
+      },
+    },
+  },
+  {
     name: 'swarm_result',
     description: 'The Lead\'s final report (Summary, Changes, Verification, Unresolved, Handoff), warnings and failures nobody answered (ledger.open), open questions, readFirst (changed files where defects are costly: gates, scripts, build config, schema, forms, auth), task counts, cost, and git diff stat. For a swarm in a worktree, git.patch is one patch of everything the team changed and git.apply is the command that applies it to your checkout; the team commits nothing, so the branch itself carries no work. Also writes handoff.md, a one-page brief the next stage starts from in a fresh session. For a brief swarm, brief.text carries the finished brief inline; for a design or verify swarm, screenshots lists the final screenshots. At an approval gate, ownerQuestions holds every question for the owner, numbered and complete: show them to the user as one numbered list. Pass wait_ms to wait for the Lead to go idle first. Treat the report as claims to verify, not proof.',
     inputSchema: {
@@ -173,7 +232,7 @@ const TOOLS = [
   },
   {
     name: 'swarm_queue_add',
-    description: 'Run many independent jobs as swarms in parallel. Each job becomes one small swarm; in build and refactor mode in a git repository each works in its own worktree. A durable queue keeps concurrency of them running, starts the next as each finishes, puts a job back when its swarm dies or its server process goes away, and gives up on it after max_attempts. Use this, not a larger max_agents, when the work splits into pieces that do not need each other: one job per piece, each with its own files in write_scopes so the patches apply side by side. Omit queue_id and give workspace to create a queue; pass queue_id to add jobs to an existing one. Finished swarms are stopped for you. Wait with swarm_queue_status, then apply the patches with swarm_queue_merge.',
+    description: 'Run many independent jobs as swarms in parallel. Each job becomes one small swarm; in build and refactor mode in a git repository each works in its own worktree. A durable queue keeps concurrency of them running, starts the next as each finishes, puts a job back when its swarm dies or its server process goes away, and gives up on it after max_attempts. Use this, not a larger max_agents, when the work splits into pieces that do not need each other: one job per piece, each with its own files in write_scopes so the patches apply side by side. Omit queue_id and give workspace to create a queue; pass queue_id to add jobs to a queue this tool created (queue-level context and acceptance_criteria apply only at creation, and a swarm_dispatch queue takes its next group through swarm_dispatch). Finished swarms are stopped for you. Wait with swarm_queue_status, review patches using swarm_review, and apply accepted patches with swarm_queue_merge.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -217,21 +276,21 @@ const TOOLS = [
   },
   {
     name: 'swarm_queue_status',
-    description: 'Compact state of a queue: counts by state, the jobs running now with their swarm ids, open questions from them, jobs that ended since the latestSeq you pass, cost, and how many patches wait to be merged. Pass wait_ms to block (up to 600000) until the queue needs you; wake names the reason: question (answer it with swarm_answer, using the swarm id and question id listed), job-failed (a job used up its attempts, hit its limit, or was cancelled), provider-quota (the DeepSeek account is out of balance; tell the user), drained (nothing pending or running: review and merge), halted, stopped, driven-elsewhere (another session runs this queue: read it here, merge and stop it there), or timeout. A job finishing is routine and does not wake you unless wake_on is any. Pass since_seq with the latestSeq from your previous call, 0 on the first, so each ended job is reported once. A queue left by a server process that is gone is taken over by this call: its interrupted jobs go back in and are retried. Without queue_id, lists recent queues.',
+    description: 'Compact state of a queue: counts by state, the jobs running now with their swarm ids, open questions from them, jobs that ended since the latestSeq you pass, cost, and how many patches wait to be merged. Pass wait_ms to block (up to 600000) until the queue needs you; wake names the reason: question (answer it with swarm_answer, using the swarm id and question id listed), job-failed (a job used up its attempts, hit its limit, or was cancelled), provider-quota (the DeepSeek account is out of balance; tell the user), drained (nothing pending or running: review and merge), halted, stopped, driven-elsewhere (another session runs this queue: read it here, merge and stop it there), or timeout. A job finishing while others remain is routine and does not wake you unless wake_on is any; the last one ending wakes you as drained, or job-failed if it failed. Pass since_seq with the latestSeq from your previous call, 0 on the first, so each ended job is reported once. A queue left by a server process that is gone is taken over by this call: its interrupted jobs go back in and are retried. Without queue_id, lists recent queues.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       properties: {
         queue_id: { type: 'string' },
         wait_ms: { type: 'integer', minimum: 0, maximum: 600_000, description: 'Block until the queue needs you or this deadline passes. Use 300000 to 600000 while jobs run.' },
-        since_seq: { type: 'integer', minimum: 0, description: 'The latestSeq from your previous call, or 0 on the first; only jobs that ended after it are returned (the latest 20, with finishedOmitted counting any more) and considered for waking.' },
+        since_seq: { type: 'integer', minimum: 0, description: 'The latestSeq from your previous call, or 0 on the first; only jobs that ended after it are returned (up to 20 in order, repeat immediately with latestSeq while finishedOmitted is positive) and considered for waking.' },
         wake_on: { type: 'string', enum: ['attention', 'any'], description: 'attention (default) wakes only when you need to act; any also wakes when a job finishes.' },
       },
     },
   },
   {
     name: 'swarm_queue_merge',
-    description: 'Apply the patches of finished jobs to the checkout the queue was created on, one at a time in job order. Each patch is checked before it is applied, so one that does not fit leaves the checkout untouched and is reported under conflicts with the reason and the patch path. Nothing is committed. Jobs that applied, or had nothing to apply, have their worktrees removed. Review a job before merging it when its row shows unresolved items; you can merge while other jobs still run. For conflicts, merge again with redo_conflicts true: those jobs go back into the queue and are redone on the checkout as it now stands.',
+    description: 'Apply only patches accepted by the coordinator via swarm_review to the checkout the queue was created on, one at a time in job order. Each patch is checked before it is applied, so one that does not fit leaves the checkout untouched and is reported under conflicts with the reason and the patch path. Nothing is committed. Jobs that applied, or had nothing to apply, have their worktrees removed. You can merge while other jobs still run. For conflicts, merge again with redo_conflicts true: those jobs go back into the queue and are redone on the checkout as it now stands.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -284,6 +343,22 @@ const TOOLS = [
     },
   },
 ];
+
+// Dispatch has the same task vocabulary as the dry run, plus the existing queue limits.
+const planning = TOOLS.find((t) => t.name === 'swarm_plan').inputSchema.properties;
+const queueOptions = TOOLS.find((t) => t.name === 'swarm_queue_add').inputSchema.properties;
+TOOLS.splice(1, 0, {
+  name: 'swarm_dispatch',
+  description: 'Start only the approved independent group. Provider jobs run in one durable queue. Host assignments are returned for the coordinator to delegate with native tools. Omit completed dependencies and supply their verified outputs as context. Provider edits require a git workspace and write_scopes; host assignments are carried out in the host workspace.',
+  inputSchema: {
+    type: 'object', required: ['workspace', 'tasks'], additionalProperties: false,
+    properties: {
+      ...planning,
+      tasks: { ...planning.tasks, minItems: 1, items: { ...planning.tasks.items, required: ['id', 'objective'] } },
+      ...Object.fromEntries(['concurrency', 'max_agents', 'token_budget', 'max_minutes', 'permission_mode'].map((key) => [key, queueOptions[key]])),
+    },
+  },
+});
 
 // With DotBot connected: one search tool for planning, and a skills argument on swarm_start.
 if (dotbot) {
@@ -374,6 +449,22 @@ function limitArg(value, name) {
 
 async function call(name, args) {
   switch (name) {
+    case 'swarm_plan': return plan(args, codexAgents);
+    case 'swarm_dispatch':
+      return dispatch(args, { codex: codexAgents, queues, requireRuntime: () => {
+        requireRuntime();
+        if (readHalt()) throw new Error('DotSwarm is halted on this machine.');
+      } });
+    case 'swarm_review': {
+      const result = review(args);
+      if (result.evidence?.hybrid?.independent) {
+        result.independentReview = {
+          agent: agentName('reviewer', codexAgents), revision: result.revision,
+          instruction: 'Give the reviewer this revision, its criteria, the patch or artifact, and the swarm id so it can read the team ledger with swarm_ledger. Check the findings independently and include independent_evidence with your verdict.',
+        };
+      }
+      return result;
+    }
     case 'swarm_start': {
       requireRuntime();
       const swarm = await manager.start({
@@ -410,6 +501,11 @@ async function call(name, args) {
       });
     case 'swarm_inspect':
       return manager.get(args.swarm_id).inspect(String(args.scope ?? ''), args.limit ?? 10);
+    case 'swarm_ledger':
+      if (args.to_lead !== undefined && typeof args.to_lead !== 'boolean') throw new Error('to_lead must be a boolean');
+      return manager.get(args.swarm_id).ledger({
+        author: args.author, type: args.type, scope: args.scope, message: args.message, toLead: args.to_lead === true, since: args.since, limit: args.limit,
+      });
     case 'swarm_result': {
       const swarm = manager.get(args.swarm_id);
       if (args.wait_ms) await waitUntilIdle(swarm, args.wait_ms);
@@ -445,7 +541,7 @@ async function call(name, args) {
       return {
         queueId: runner.queue.id, jobs: jobIds, workspace: data.workspace, mode: data.settings.mode, concurrency: data.concurrency, maxAttempts: data.maxAttempts,
         limitsPerJob: { tokens: data.settings.tokenBudget || 'none', minutes: data.settings.maxMinutes || 'none' },
-        hint: 'Call swarm_queue_status with wait_ms of 300000 to 600000 and since_seq set to the latestSeq of your previous call. It returns when a job needs you or the queue is drained; then swarm_queue_merge, then swarm_queue_stop.',
+        hint: 'Call swarm_queue_status with wait_ms of 300000 to 600000 and since_seq set to the latestSeq of your previous call. It returns when a job needs you or the queue is drained; then inspect and accept each patch with swarm_review, then swarm_queue_merge and swarm_queue_stop.',
       };
     }
     case 'swarm_queue_status': {
@@ -507,7 +603,7 @@ process.on('SIGTERM', shutdown);
 // install them when it connects so every install has them, whether or not the DeepSeek side is ever
 // set up. A file whose managed-by marker the user removed is theirs and is left alone.
 function onInitialize(clientInfo) {
-  codexAgents = !/claude/i.test(String(clientInfo?.name ?? ''));
+  codexAgents = process.env.DOTSWARM_PLUGIN_HOST !== 'claude' && !/claude/i.test(String(clientInfo?.name ?? ''));
   if (!codexAgents) return;
   try {
     installAgents();
@@ -515,8 +611,8 @@ function onInitialize(clientInfo) {
 }
 
 const subagentNote = () => (codexAgents
-  ? 'The team cannot generate raster images: hand the image specification to the dotswarm-imager subagent. Taste work goes to dotswarm-designer, prose that has to persuade to dotswarm-writer; all three are installed for you and need no DeepSeek key.'
-  : 'The team cannot generate raster images and this host has no image subagent: give the user the image specification and ask them to supply the images. Taste work goes to the dotswarm-designer subagent, prose that has to persuade to dotswarm-writer; both come with this plugin and need no DeepSeek key.');
+  ? 'The team cannot generate raster images: hand the image specification to the dotswarm-imager subagent. Taste work goes to dotswarm-designer, prose that has to persuade to dotswarm-writer; independent checks go to dotswarm-reviewer. These agents need no DeepSeek key.'
+  : 'The team cannot generate raster images and this host has no image subagent. Return the image specification to the coordinator. Use dotswarm:dotswarm-designer for design, dotswarm:dotswarm-writer for prose and dotswarm:dotswarm-reviewer for independent checks.');
 
 serveStdio({
   name: 'dotswarm',
@@ -525,5 +621,5 @@ serveStdio({
   call,
   onInitialize,
   onClose: shutdown,
-  instructions: () => `DotSwarm delegates work to a Lead with optional teammates. Handle small jobs directly unless the user requests a swarm. Use brief for extensive reading, build to implement and verify a change, or verify for a separate check when useful. Keep scope narrow and reuse existing checks. Review the summary, openQuestions, ownerQuestions and ledger.open. Answer with swarm_answer, blocking questions first. ${subagentNote()} Wait with swarm_status wait_ms 300000 to 600000. Call swarm_stop when finished. For many independent pieces of work, queue one job per piece with swarm_queue_add instead of enlarging a team, wait with swarm_queue_status, then swarm_queue_merge. swarm_halt stops everything on this machine. If setup is needed, call swarm_setup, then swarm_doctor.${dotbot ? ' DotBot skills are available through swarm_find_skills. Pass useful matches to swarm_start as skills.' : ''}`,
+  instructions: () => `The coordinator retains planning, steering and acceptance. Use swarm_plan for project experience and proposed waves. For hybrid work use swarm_dispatch for one approved group, delegate its host assignments natively and leave extensive research, implementation and bulk checks to the provider queue. DotSwarm delegates work to a Lead with optional teammates. Handle small jobs directly unless the user requests a swarm. Use brief for extensive reading, build to implement and verify a change, or verify for a separate check when useful. Keep scope narrow and reuse existing checks. Review the summary, openQuestions, ownerQuestions and ledger.open. Answer with swarm_answer, blocking questions first. ${subagentNote()} Give a subagent that works beside a team or checks its result the swarm id: it shares the team ledger through swarm_ledger. Wait with swarm_status wait_ms 300000 to 600000. Call swarm_stop when finished. For many independent pieces of work, queue one job per piece with swarm_queue_add instead of enlarging a team, wait with swarm_queue_status, review each job that has a patch with swarm_review before swarm_queue_merge. swarm_halt stops everything on this machine. If setup is needed, call swarm_setup, then swarm_doctor.${dotbot ? ' DotBot skills are available through swarm_find_skills. Pass useful matches to swarm_start as skills.' : ''}`,
 });

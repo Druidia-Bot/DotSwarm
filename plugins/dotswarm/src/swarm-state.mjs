@@ -7,8 +7,10 @@ const KEEP_TOOL_NAMES = 12;
 const KEEP_ERRORS = 10;
 const KEEP_MAIL = 30;
 const TEXT_CAP = 4000;
-// The Lead's latest message is its report, and the end of a report is its Handoff: kept whole.
-const LEAD_TEXT_CAP = 24_000;
+// The Lead's latest message is its report, and a report counts only with all five sections, the
+// last of which is its Handoff: kept whole. The longest of 208 real reports was 65,000 characters,
+// and a hybrid brief job returns its whole brief (up to 30,000 words) inside the report.
+const LEAD_TEXT_CAP = 300_000;
 
 const SIGNIFICANT = new Set([
   'team/member', 'team/task', 'team/message/queued', 'team/message/delivered',

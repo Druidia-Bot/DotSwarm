@@ -110,8 +110,12 @@ async function runTurn(sessionId, messageId, text) {
     event(sessionId, 'llm/retry', { retryId: 'r1', turn: 1, step: 1, provider: 'deepseek-official', mode: 'normal', retry: 1, maxRetries: 5, delayMs: 500, failure: { message: 'Too Many Requests', code: 'RATE_LIMIT', status: 429 } });
     event(sessionId, 'llm/retry-started', { retryId: 'r1' });
   }
+  if (text.includes('The full brief, with sources. Do not write files.')) {
+    leadReplies(sessionId, report('Brief ready.').replace('- hello.txt: created', '### Findings\nVerified from README.md:1.'));
+    return;
+  }
   if (mode === 'no-report' && promptCount === 1 && !resumed) {
-    leadReplies(sessionId, 'I looked around.');
+    leadReplies(sessionId, '## Changes\nI looked around.');
     return;
   }
   let summary = 'All done.';

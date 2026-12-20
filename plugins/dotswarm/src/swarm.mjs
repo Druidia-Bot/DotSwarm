@@ -10,7 +10,9 @@ import { changedFiles, classifyFiles, ledgerDigest, referencedIds, renderHandoff
 import { parseSkillRequests } from './dotbot.mjs';
 import { DshClient } from './dsh-client.mjs';
 import { Findings } from './findings.mjs';
-import { buildLeadPrompt, buildReattachPrompt, buildSteerPrompt, parseReport } from './prompt.mjs';
+import { buildLeadPrompt, buildPeerPrompt, buildReattachPrompt, buildSteerPrompt, parseReport } from './prompt.mjs';
+import { invalidateReview, recordInterruption, recordResult } from './outcomes.mjs';
+import { outsideScope, sensitivePath } from './planning.mjs';
 import { SwarmState, providerTrouble } from './swarm-state.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -67,7 +69,7 @@ async function carryUncommitted(root, worktree) {
   return carried;
 }
 
-function isGitRepoSync(cwd) {
+export function isGitRepoSync(cwd) {
   try {
     return execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() === 'true';
   } catch {
@@ -153,6 +155,8 @@ function swarmPatch({ findingsFile, swarmId }) {
 
 const countBy = (rows, key) => rows.reduce((acc, r) => ({ ...acc, [key(r)]: (acc[key(r)] ?? 0) + 1 }), {});
 
+// Names a ledger entry from outside the team may not sign with.
+const RESERVED_AUTHORS = ['lead', 'runtime', 'dotbot'];
 const WARNING_BURST = 3;
 const TOOL_ERROR_BURST = 3;
 const ATTENTION_POLL_MS = 3000;
@@ -254,6 +258,7 @@ export class Swarm {
       id: this.id, phase: this.phase, workspace: this.workspace, branch: this.branch, rootSessionId: this.rootSessionId,
       startedAt: this.startedAt, endedAt: this.endedAt, prompts: this.prompts, resumedFrom: this.spec.resume?.fromSwarmId ?? null,
       ...(this.resumed ? { resumed: this.resumed } : {}),
+      ...(this.finishedOnExit ? { finishedOnExit: true } : {}),
       ...(this.limitHit ? { limitHit: this.limitHit } : {}),
       error: this.error, savedAt: new Date().toISOString(),
       // Lets another server process tell a swarm running here from one whose owner is gone.
@@ -317,6 +322,7 @@ export class Swarm {
     swarm.prompts = saved.prompts ?? [];
     swarm.error = saved.error ?? null;
     swarm.limitHit = saved.limitHit ?? null;
+    swarm.finishedOnExit = saved.finishedOnExit === true;
     swarm.state = foldEventLog(dir, swarm.rootSessionId);
     // A clean end keeps its final phase. Otherwise a swarm whose owner is still alive is running in
     // another server process, and one whose owner died mid-run is detached.
@@ -391,12 +397,14 @@ export class Swarm {
         if (this.phase !== 'stopped') {
           // A runtime that goes away after the Lead finished is a stop, not a failure.
           const finished = this.phase === 'idle';
+          this.finishedOnExit = finished && !this.limitHit && !this.problem && !!parseReport(this.state.lastLeadText());
           this.phase = finished ? 'stopped' : 'failed';
           if (!finished) this.error ??= `runtime exited (code ${exit.code}) ${this.client.stderrTail.slice(-1500)}`;
         }
         this.workedMs();
         this.endedAt = new Date().toISOString();
         this.persist();
+        if (!this.finishedOnExit) recordInterruption(this);
         this.state.emit('change');
       });
       this.client.start();
@@ -496,6 +504,7 @@ export class Swarm {
 
   async #prompt(text, kind) {
     const messageId = await this.client.prompt(this.rootSessionId, text);
+    if (kind === 'steer' || kind === 'message') invalidateReview(this);
     this.prompts.push({ kind, messageId, time: new Date().toISOString(), text: text.slice(0, 500) });
     this.#write({ kind: 'prompt', promptKind: kind, messageId });
     this.#awaitSettled();
@@ -618,6 +627,7 @@ export class Swarm {
         await git(worktree, [...SNAPSHOT_GIT, 'commit', '--no-verify', '-q', '-m', 'DotSwarm: uncommitted work in the checkout when the swarm started']);
       }
     }
+    this.spec.scopePrefix = prefix;
     this.spec.sourceRepo = root;
     this.spec.worktree = worktree;
     this.spec.baseCommit = await git(worktree, ['rev-parse', 'HEAD']);
@@ -712,6 +722,11 @@ export class Swarm {
     return this.error ?? this.state.leadTurnError;
   }
 
+  get reportReady() {
+    // A limit that stops a swarm mid-work leaves no report to trust; one that stops a runtime whose Lead had already finished does.
+    return ((this.phase === 'idle' && !this.limitHit) || this.finishedOnExit === true) && !this.problem && !!parseReport(this.state.lastLeadText());
+  }
+
   get alive() {
     return !this.detached && this.client !== null && !this.client.exited && (this.phase === 'running' || this.phase === 'idle' || this.phase === 'starting');
   }
@@ -735,6 +750,34 @@ export class Swarm {
       this.workedMs();
     }
     return { messageId, findingId: finding.id, note: 'Queued as the next Lead turn and recorded in the findings ledger as type steer, which the Lead checks each cycle.' };
+  }
+
+  /**
+   * The team's ledger from outside the team: the coordinator, or a subagent the coordinator put
+   * beside it. Reading and recording work for any swarm on this machine, because the ledger is a
+   * file. Waking the Lead needs the runtime, which only the process that started the swarm holds.
+   */
+  async ledger({ author, type, scope, message, toLead = false, since, limit } = {}) {
+    if (message === undefined || message === null) {
+      const rows = this.findings.list({ since, scope, type, limit: Math.max(1, Math.min(Math.trunc(Number(limit)) || 20, 100)) });
+      return { latestId: this.findings.lastId(), entries: rows.map((r) => Findings.render([r])) };
+    }
+    const name = String(author ?? '').trim();
+    if (!name) throw new Error('author is required to record: your own agent name, such as dotswarm-reviewer');
+    if (RESERVED_AUTHORS.includes(name.toLowerCase()) || this.state.members.has(name)) throw new Error(`author ${name} belongs to the team or the runtime; use your own agent name`);
+    if (type === 'steer') throw new Error('Only the coordinator steers, with swarm_steer. Record a decision, warning or question instead.');
+    const finding = this.findings.append({ author: name, type, scope, message });
+    const recorded = { recorded: finding.id, latestId: finding.id };
+    if (!toLead) return recorded;
+    if (this.phase === 'owned-elsewhere' || this.detached || !this.alive) {
+      return { ...recorded, delivered: false, note: `Recorded, but the Lead was not woken: swarm ${this.id} is ${this.phase}${this.phase === 'owned-elsewhere' ? ' (another server process runs it; its team reads the ledger each cycle)' : ''}.` };
+    }
+    const messageId = await this.#prompt(buildPeerPrompt(name, finding), 'message');
+    if (this.alive) {
+      this.phase = 'running';
+      this.workedMs();
+    }
+    return { ...recorded, delivered: true, messageId, note: 'Recorded and queued as the next Lead turn. Read the reply later with since set to this id.' };
   }
 
   /** Hand the Lead a new board task instead of the coordinator doing the work itself. */
@@ -903,6 +946,8 @@ export class Swarm {
   /** Stop the swarm because a limit was hit, and say so where the coordinator will see it. */
   async #trip(kind, detail) {
     if (this.limitHit) return;
+    // A halt reaches idle swarms too. One whose Lead had finished is stopped like the rest but stays reviewable.
+    if (this.phase === 'idle' && this.reportReady) this.finishedOnExit = true;
     this.limitHit = { kind, detail, at: new Date().toISOString() };
     try {
       this.findings.append({
@@ -928,6 +973,8 @@ export class Swarm {
       return { phase: this.phase, note: 'detached swarm marked stopped; its runtime was already gone', ...(await removed()) };
     }
     if (this.phase === 'stopped' || this.phase === 'failed') return { phase: this.phase, ...(await removed()) };
+    // A Lead that already finished keeps its report complete when someone stops its runtime.
+    if (this.phase === 'idle' && this.reportReady) this.finishedOnExit = true;
     this.phase = 'stopped';
     // Set by a stop someone asked for, as against a runtime that went away by itself.
     this.stopRequested = true;
@@ -985,7 +1032,7 @@ export class Swarm {
       cost: this.cost(),
       lastLeadMessage: lead.slice(-800),
       lastEventAt: s.lastEventAt,
-      reportReady: this.phase === 'idle' && parseReport(lead) !== null,
+      reportReady: this.reportReady,
     };
   }
 
@@ -1047,7 +1094,7 @@ export class Swarm {
       const words = text.split(/\s+/).filter(Boolean).length;
       const info = { path: toPosix(this.briefPath), words, budget: this.spec.briefWords, overBudget: words > this.spec.briefWords };
       // Hand the finished brief back in the same call the coordinator waited on, so reading it costs no extra turn.
-      return this.phase === 'idle' && words <= this.spec.briefWords * BRIEF_INLINE_SLACK ? { ...info, text } : info;
+      return (this.phase === 'idle' || this.finishedOnExit === true) && words <= this.spec.briefWords * BRIEF_INLINE_SLACK ? { ...info, text } : info;
     } catch {
       return { path: toPosix(this.briefPath), missing: true };
     }
@@ -1072,8 +1119,15 @@ export class Swarm {
     const { worktree, sourceRepo } = await this.#worktreePaths();
     const base = this.spec.baseCommit ?? 'HEAD';
     await git(worktree, ['add', '-A']);
-    const files = classifyFiles(await gitPaths(worktree, ['diff', '--cached', '--name-only', '-z', base]));
+    const paths = await gitPaths(worktree, ['diff', '--cached', '--no-renames', '--name-only', '-z', base]);
+    const files = classifyFiles(paths);
+    const declared = this.spec.parallel?.writeScopes;
+    const ignoreCase = declared?.length && await git(worktree, ['config', '--bool', '--default', 'false', 'core.ignorecase']) === 'true';
+    const violations = outsideScope(paths, declared, this.spec.scopePrefix, ignoreCase);
     const gitInfo = { changedFiles: files.count, diffStat: (await git(worktree, ['diff', '--cached', '--stat', base])).slice(-1500) };
+    const prefix = this.spec.scopePrefix ?? '';
+    if (this.spec.parallel?.hybrid && paths.some((p) => sensitivePath(p.startsWith(prefix) ? p.slice(prefix.length) : p))) gitInfo.independentReview = true;
+    if (violations.length) gitInfo.outsideScope = violations.slice(0, 20);
     if (files.count) {
       const patch = path.join(this.dir, 'changes.patch');
       await git(worktree, ['diff', '--cached', '--binary', `--output=${patch}`, base]);
@@ -1087,13 +1141,16 @@ export class Swarm {
   async result() {
     const lead = this.state.lastLeadText();
     const report = parseReport(lead);
+    const turns = this.prompts.length;
     const findings = this.findings.readAll();
     const ledger = ledgerDigest(findings);
     const openQuestions = this.openQuestions().map((q) => `${q.id} (${q.author}): ${q.message}`);
     const ownerQuestions = this.ownerQuestions();
     let files = null;
     let gitInfo;
-    if (fs.existsSync(this.workspace) && await isGitRepo(this.workspace)) {
+    // A read-only hybrid job runs in the original checkout. Its existing edits
+    // belong to the user or another job and cannot be attributed to this worker.
+    if (!this.spec.parallel?.hybrid?.readOnly && fs.existsSync(this.workspace) && await isGitRepo(this.workspace)) {
       try {
         if (this.branch) ({ files, gitInfo } = await this.#worktreeChanges());
         else {
@@ -1104,7 +1161,14 @@ export class Swarm {
         gitInfo = { error: error.message };
       }
     }
+    if (this.branch && !gitInfo) gitInfo = { error: 'The isolated workspace is missing or unreadable' };
     const screens = this.spec.design ? toPosix(path.join(this.dir, 'screens')) : null;
+    const complete = !!report && this.reportReady && this.prompts.length === turns && this.state.lastLeadText() === lead;
+    if (complete && this.spec.mode === 'brief' && this.spec.parallel?.hybrid) {
+      // The read-only worker returns text. Only the coordinator writes the local artifact.
+      fs.writeFileSync(this.briefPath, report.changes + '\n');
+      report.changes = 'Brief saved to ' + toPosix(this.briefPath);
+    }
     const handoffPath = path.join(this.dir, 'handoff.md');
     try {
       fs.writeFileSync(handoffPath, renderHandoff({
@@ -1113,12 +1177,12 @@ export class Swarm {
         brief: this.spec.mode === 'brief' ? toPosix(this.briefPath) : undefined,
       }));
     } catch { /* best effort; the result below still carries everything */ }
-    return {
+    const result = {
       swarmId: this.id,
       phase: this.phase,
       ...(this.problem ? { error: this.problem.slice(0, 1500) } : {}),
       ...(this.limitHit ? { stoppedBy: this.limitHit.detail } : {}),
-      complete: this.phase === 'idle' && report !== null,
+      complete,
       workspace: this.workspace,
       ...(this.branch ? { branch: this.branch } : {}),
       report: report ?? { raw: lead.slice(-6000) },
@@ -1135,6 +1199,8 @@ export class Swarm {
       elapsedSeconds: this.elapsedSeconds(),
       ...(gitInfo ? { git: gitInfo } : {}),
     };
+    if (result.complete) result.review = recordResult(this, result);
+    return result;
   }
 }
 
@@ -1233,6 +1299,7 @@ export class SwarmManager {
       roles: Array.isArray(input.roles) ? input.roles.map(String) : undefined,
       maxAgents,
       workspace,
+      projectWorkspace: workspace,
       isolate,
       ...(mode === 'brief' ? { briefWords: Math.max(1000, Math.min(Number(input.brief_words ?? DEFAULTS.briefWords) || DEFAULTS.briefWords, DEFAULTS.briefWordsCap)) } : {}),
       permissionMode: DEFAULTS.permissionModes.includes(input.permission_mode) ? input.permission_mode : DEFAULTS.permissionMode,
@@ -1303,8 +1370,11 @@ export class SwarmManager {
       ...(tokenBudget === undefined ? (_oldBudget ? { tokenBudget: _oldBudget } : {}) : limitsOf(tokenBudget, 0)),
       ...(maxMinutes === undefined ? (_oldMinutes ? { maxMinutes: _oldMinutes } : {}) : limitsOf(0, maxMinutes)),
     };
+    const relative = previousSpec.worktree ? toPosix(path.relative(previousSpec.worktree, previous.workspace)) : '';
     const spec = {
       ...carried,
+      scopePrefix: previousSpec.scopePrefix ?? (relative ? relative + '/' : ''),
+      projectWorkspace: previousSpec.projectWorkspace ?? (previousSpec.sourceRepo ? path.join(previousSpec.sourceRepo, relative) : previous.workspace),
       ...limits,
       ...(skillRequests.length ? { skillRequests } : {}),
       swarmId: newId(),

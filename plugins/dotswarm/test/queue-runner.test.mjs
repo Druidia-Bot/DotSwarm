@@ -8,9 +8,15 @@ import { fileURLToPath } from 'node:url';
 
 process.env.DOTSWARM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-test-'));
 for (const name of ['DOTSWARM_MAX_SWARMS', 'DOTSWARM_TOKEN_BUDGET', 'DOTSWARM_MAX_MINUTES']) delete process.env[name];
+const { review } = await import('../src/outcomes.mjs');
+function acceptPatches(runner) {
+  for (const { result } of runner.queue.read().jobs) {
+    if (result?.patch) review({ swarm_id: result.swarmId, stage: 'accepted', revision: result.revision, evidence: 'Fixture verified', resolution: 'Fixture findings checked' });
+  }
+}
 const { SwarmManager } = await import('../src/swarm.mjs');
 const { DshClient } = await import('../src/dsh-client.mjs');
-const { QueueManager, normalizeQueue } = await import('../src/queue-runner.mjs');
+const { QueueManager, QueueRunner, normalizeQueue } = await import('../src/queue-runner.mjs');
 const { JobQueue } = await import('../src/queue.mjs');
 const control = await import('../src/control.mjs');
 const { LIMITS, queuesDir } = await import('../src/config.mjs');
@@ -100,6 +106,9 @@ test('a queue fans jobs out to swarms a few at a time and merges their patches i
   assert.deepEqual(control.liveSlots(), [], 'no runtime is left open');
   assert.ok(!fs.existsSync(path.join(dir, 'pages')), 'the checkout is untouched until the merge');
 
+  assert.equal((await runner.merge()).conflicts.filter((c) => c.status === 'review').length, 5);
+  assert.ok(!fs.existsSync(path.join(dir, 'pages')));
+  acceptPatches(runner);
   const merged = await runner.merge();
   assert.deepEqual(merged, { applied: jobIds, conflicts: [], nothingToApply: [] });
   for (const n of [1, 2, 3, 4, 5]) assert.equal(read(dir, `pages/p${n}.txt`), `page-${n}\n`);
@@ -124,6 +133,7 @@ test('a patch that no longer fits leaves the checkout alone, and the job is redo
   const { runner } = queues.create({ workspace: dir, jobs: [{ objective: 'FAKE_WRITE shared.txt from-a' }, { objective: 'FAKE_WRITE shared.txt from-b' }] });
   assert.equal(await runner.waitForAttention(30_000), 'drained');
 
+  acceptPatches(runner);
   const merged = await runner.merge();
   assert.deepEqual(merged.applied, ['j-001']);
   assert.deepEqual(merged.conflicts.map((c) => [c.job, c.status]), [['j-002', 'conflict']]);
@@ -140,6 +150,7 @@ test('a patch that no longer fits leaves the checkout alone, and the job is redo
   const redone = job(runner, 'j-002');
   assert.notEqual(redone.result.swarmId, before);
   assert.deepEqual(redone.superseded, [before]);
+  acceptPatches(runner);
   assert.deepEqual((await runner.merge()).applied, ['j-002']);
   assert.equal(read(dir, 'shared.txt'), 'from-b\n');
 });
@@ -158,6 +169,7 @@ test('a job whose swarm dies is put back and continued in its worktree; one that
   assert.deepEqual(continued.resumed, { kind: 'reattached' }, 'the retry reopened the same Lead session');
   assert.equal(continued.workspace, crashed.workspace, 'in the same worktree, so the work on disk is kept');
   assert.match(fs.readFileSync(path.join(continued.dir, 'lead-prompt.md'), 'utf8'), /An earlier attempt at this job stopped before it finished \(runtime exited/);
+  acceptPatches(runner);
   assert.deepEqual((await runner.merge()).applied, ['j-001']);
 
   const { queues: doomed } = fleet(t, () => 'exit-early');
@@ -445,10 +457,207 @@ test('a job whose changes could not be collected is not treated as having none, 
   fs.writeFileSync(runner.queue.file, JSON.stringify(data));
   const merged = await runner.merge();
   assert.deepEqual([merged.applied, merged.nothingToApply, merged.conflicts.map((c) => [c.job, c.status])], [[], [], [['j-001', 'error']]]);
-  assert.match(merged.conflicts[0].detail, /could not be collected \(fatal: unable to read tree\); its worktree is kept/);
+  assert.match(merged.conflicts[0].detail, /could not be collected \(fatal: unable to read tree\); nothing was applied, and its worktree is left as it is/);
   assert.match(run(['branch', '--list', 'swarm/*']), /swarm\/sw-/, 'the work is still in its worktree');
   assert.equal((await runner.merge({ redoConflicts: true })).redone, undefined, 'only a patch that did not fit is redone');
   const stopped = await runner.stop({ removeWorktrees: 'merged' });
   assert.equal(stopped.worktreesClearedForJobs, 0);
   assert.match(run(['branch', '--list', 'swarm/*']), /swarm\/sw-/);
+});
+
+test('the coordinator can reach every review in a large drained queue', () => {
+  const queue = JobQueue.create({ workspace: process.env.DOTSWARM_HOME });
+  queue.add(Array.from({ length: 43 }, (_, i) => ({ objective: String(i) })));
+  for (const j of queue.lease('test', { limit: 43 })) {
+    queue.complete(j.id, 'test', { swarmId: 'sw-' + j.id, summary: 'ready' });
+  }
+  const runner = new QueueRunner(queue, null, { readOnly: true });
+  const seen = [];
+  let sinceSeq = 0;
+  for (const n of [20, 20, 3]) {
+    const page = runner.status({ sinceSeq });
+    assert.equal(page.finished.length, n);
+    seen.push(...page.finished.map((j) => j.swarmId));
+    sinceSeq = page.latestSeq;
+  }
+  assert.equal(new Set(seen).size, 43);
+  assert.equal(sinceSeq, 43);
+});
+
+test('an isolated job cannot get approval for paths outside its subdirectory', async (t) => {
+  const { dir, run } = tempGitRepo();
+  fs.mkdirSync(path.join(dir, 'pkg'));
+  fs.writeFileSync(path.join(dir, 'pkg', 'index.txt'), 'seed');
+  run(['add', '.']);
+  run(['commit', '-qm', 'package']);
+  const { queues } = fleet(t);
+  const { runner } = queues.create({ workspace: path.join(dir, 'pkg'), jobs: [
+    { objective: 'FAKE_WRITE ../wrong.txt wrong', write_scopes: ['.'] },
+  ] });
+  assert.equal(await runner.waitForAttention(30_000), 'drained');
+  assert.deepEqual(runner.status().finished[0].outsideScope, ['wrong.txt']);
+  assert.throws(() => acceptPatches(runner), /out-of-scope/);
+  assert.equal((await runner.merge({ redoConflicts: true })).conflicts[0].status, 'error');
+  assert.ok(!fs.existsSync(path.join(dir, 'wrong.txt')));
+  await runner.stop({ removeWorktrees: 'all' });
+});
+
+test('stale or rejected work cannot trigger an automatic conflict retry', async (t) => {
+  const { dir } = tempGitRepo();
+  const { queues } = fleet(t);
+  const { runner } = queues.create({ workspace: dir, jobs: [
+    { objective: 'FAKE_WRITE a.txt first', write_scopes: [' a.txt '] },
+    { objective: 'FAKE_WRITE b.txt second' },
+  ] });
+  assert.equal(await runner.waitForAttention(30_000), 'drained');
+  acceptPatches(runner);
+  const [a, b] = runner.queue.read().jobs;
+  fs.appendFileSync(a.result.patch, 'tampered');
+  review({ swarm_id: b.result.swarmId, revision: b.result.revision, stage: 'changes_requested', evidence: 'Wrong text' });
+  const merged = await runner.merge({ redoConflicts: true });
+  assert.equal(merged.redone, undefined);
+  assert.deepEqual(merged.conflicts.map((c) => c.status), ['error', 'error']);
+  assert.match(merged.conflicts[0].detail, /changed/);
+  assert.match(merged.conflicts[1].detail, /corrected/);
+  assert.ok(!fs.existsSync(path.join(dir, 'a.txt')));
+  assert.ok(!fs.existsSync(path.join(dir, 'b.txt')));
+  await runner.stop({ removeWorktrees: 'all' });
+});
+
+test('a runtime closing during result collection leaves a reviewable job', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-exit-test-'));
+  const { queues, swarms } = fleet(t);
+  const start = swarms.start.bind(swarms);
+  swarms.start = async (...args) => {
+    const swarm = await start(...args);
+    const result = swarm.result.bind(swarm);
+    swarm.result = async () => {
+      await swarm.client.close();
+      return result();
+    };
+    return swarm;
+  };
+  const { runner } = queues.create({ workspace, max_attempts: 1, jobs: [{ objective: 'check' }] });
+  assert.equal(await runner.waitForAttention(30_000), 'drained');
+  const { result, attempts } = job(runner, 'j-001');
+  assert.equal(attempts, 1);
+  assert.equal(review({ swarm_id: result.swarmId }).revision, result.revision);
+  assert.ok(result.revision);
+});
+
+test('stopping a finished job\'s swarm during result collection does not lose the job', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-stop-test-'));
+  const { queues, swarms } = fleet(t);
+  const start = swarms.start.bind(swarms);
+  swarms.start = async (...args) => {
+    const swarm = await start(...args);
+    const result = swarm.result.bind(swarm);
+    swarm.result = async () => {
+      // The coordinator stops the finished swarm just as the queue begins collecting its report.
+      await swarm.stop();
+      return result();
+    };
+    return swarm;
+  };
+  const { runner } = queues.create({ workspace, max_attempts: 1, jobs: [{ objective: 'check' }] });
+  assert.equal(await runner.waitForAttention(30_000), 'drained');
+  const { state, attempts, result } = job(runner, 'j-001');
+  assert.deepEqual([state, attempts], ['done', 1]);
+  assert.equal(review({ swarm_id: result.swarmId }).revision, result.revision);
+});
+
+test('a patch whose target no longer fits the checkout is a conflict and is redone', async (t) => {
+  const { dir, run } = tempGitRepo();
+  fs.writeFileSync(path.join(dir, 'shared.txt'), 'base\n');
+  fs.writeFileSync(path.join(dir, 'legacy'), 'old\n');
+  run(['add', '.']);
+  run(['commit', '-qm', 'targets']);
+  const { queues } = fleet(t);
+  const { runner } = queues.create({ workspace: dir, jobs: [
+    { objective: 'FAKE_WRITE shared.txt from-a' },
+    { objective: 'FAKE_WRITE legacy new' },
+  ] });
+  assert.equal(await runner.waitForAttention(30_000), 'drained');
+  acceptPatches(runner);
+  // Another merged job removed shared.txt, and something replaced legacy with a directory.
+  fs.rmSync(path.join(dir, 'shared.txt'));
+  fs.rmSync(path.join(dir, 'legacy'));
+  fs.mkdirSync(path.join(dir, 'legacy'));
+  fs.writeFileSync(path.join(dir, 'legacy', 'child'), 'c\n');
+  const merged = await runner.merge({ redoConflicts: true });
+  assert.deepEqual(merged.conflicts.map((c) => [c.job, c.status]), [['j-001', 'conflict'], ['j-002', 'conflict']]);
+  assert.match(merged.conflicts[0].detail, /No such file or directory/);
+  assert.match(merged.conflicts[1].detail, /wrong type/);
+  assert.deepEqual(merged.redone, ['j-001', 'j-002']);
+  await runner.stop({ removeWorktrees: 'all' });
+});
+
+test('hybrid dispatch isolates the approved edits and keeps specialist context on the host', async (t) => {
+  const { dispatch } = await import('../src/hybrid.mjs');
+  const { dir } = tempGitRepo();
+  const { queues, swarms } = fleet(t);
+  const tasks = [
+    { id: 'copy', kind: 'writing', objective: 'Host-only wording', context: 'private style guide', write_scopes: ['copy.md'] },
+    { id: 'logic', kind: 'build', objective: 'FAKE_WRITE src/auth.js ok', write_scopes: ['src'] },
+    { id: 'cleanup', kind: 'refactor', objective: 'FAKE_WRITE lib.js new', write_scopes: ['lib.js'] },
+  ];
+  const options = { queues, codex: false, requireRuntime() {} };
+  const batch = dispatch({ workspace: dir, tasks, concurrency: 2, token_budget: 1000000, max_minutes: 4 }, options);
+  assert.deepEqual(batch.launched, [{ id: 'logic', job: 'j-001' }, { id: 'cleanup', job: 'j-002' }]);
+  assert.equal(batch.host[0].agent, 'dotswarm:dotswarm-writer');
+  assert.match(batch.host[0].assignment, /private style guide/);
+  assert.throws(() => queues.add(batch.queueId, [{ objective: 'unaudited' }]), /swarm_dispatch/);
+  const runner = queues.get(batch.queueId);
+  assert.equal(await runner.waitForAttention(30000), 'drained');
+  const [a, b] = runner.queue.read().jobs;
+  const first = swarms.get(a.result.swarmId);
+  assert.equal(first.spec.mode, 'build');
+  assert.equal(swarms.get(b.result.swarmId).spec.mode, 'refactor');
+  assert.equal(first.spec.tokenBudget, 1000000);
+  assert.equal(first.spec.maxMinutes, 4);
+  assert.ok(first.branch);
+  assert.doesNotMatch(read(first.dir, 'lead-prompt.md'), /private style guide|Host-only wording/);
+  const key = { swarm_id: first.id, revision: a.result.revision };
+  const report = review(key);
+  assert.equal(report.evidence.hybrid.taskId, 'logic');
+  assert.equal(a.hybrid.independent, false);
+  assert.equal(report.evidence.hybrid.independent, true, 'an actual sensitive file escalates a broader declared path');
+  const decision = { ...key, stage: 'accepted', evidence: 'checked file' };
+  assert.throws(() => review(decision), /independent_evidence/);
+  assert.throws(() => review({ ...decision, stage: 'verified', independent_evidence: ' ' }), /independent_evidence/);
+  assert.equal((await runner.merge()).applied.length, 0);
+  assert.equal(review({ ...decision, independent_evidence: 'Separate reproduction on the reviewed patch' }).stage, 'accepted');
+  assert.deepEqual((await runner.merge()).applied, ['j-001']);
+  assert.equal(read(dir, 'src/auth.js'), 'ok\n');
+  assert.ok(!fs.existsSync(path.join(dir, 'lib.js')));
+  await runner.stop({ removeWorktrees: 'all' });
+});
+
+test('hybrid verification and briefs run read-only alongside a native review', async (t) => {
+  const { dispatch } = await import('../src/hybrid.mjs');
+  const { queues, swarms } = fleet(t);
+  const { dir: workspace } = tempGitRepo();
+  fs.writeFileSync(path.join(workspace, 'existing.txt'), 'user edit');
+  const batch = dispatch({ workspace, tasks: [
+    { id: 'qa', kind: 'verify', objective: 'Inspect the project', read_only: true },
+    { id: 'brief', kind: 'brief', objective: 'Read the sources' },
+    { id: 'judge', kind: 'review', objective: 'Independent review' },
+  ] }, { queues, codex: true, requireRuntime() {} });
+  assert.equal(batch.host[0].agent, 'dotswarm-reviewer');
+  const runner = queues.get(batch.queueId);
+  assert.equal(await runner.waitForAttention(30000), 'drained');
+  const jobs = runner.queue.read().jobs;
+  assert.equal(jobs.length, 2);
+  const brief = swarms.get(jobs[1].result.swarmId);
+  assert.equal(brief.spec.permissionMode, 'read-only');
+  assert.equal(jobs[1].result.changedFiles, undefined, 'existing edits are not attributed to the reader');
+  assert.equal(read(workspace, 'existing.txt'), 'user edit');
+  assert.equal(read(brief.dir, 'brief.md'), '### Findings\nVerified from README.md:1.\n');
+  assert.equal(fs.existsSync(path.join(workspace, 'brief.md')), false);
+  assert.ok(review({ swarm_id: brief.id }).evidence.briefHash);
+  const swarm = swarms.get(jobs[0].result.swarmId);
+  assert.equal(swarm.spec.permissionMode, 'read-only');
+  assert.equal(swarm.spec.mode, 'verify');
+  assert.match(read(swarm.dir, 'lead-prompt.md'), /Read only. Do not change/);
+  await runner.stop();
 });
