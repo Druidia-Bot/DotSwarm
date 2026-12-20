@@ -113,10 +113,10 @@ export function buildDesignSection({ screensDir }) {
 }
 
 /** Rules for a swarm that reads so the coordinator does not have to. */
-export function buildBriefSection({ briefPath, briefWords, notesDir }) {
+export function buildBriefSection({ briefPath, briefWords, notesDir, inline = false }) {
   return `BRIEF MODE
 This swarm reads the sources named in the objective and context and writes one brief. The coordinator is the strongest writer on the project and will produce the final work from this brief alone, without opening the sources. Everything it needs must be in the brief; nothing else should be.
-- Do not modify the workspace. Teammates write working notes under ${notesDir}/<name>.md; the Lead writes the brief to ${briefPath}.
+${inline ? '- This is a read-only assignment. Share notes by message. Put the complete brief under Changes in the final report using level-three subheadings. The coordinator saves the file.' : `- Do not modify the workspace. Teammates write working notes under ${notesDir}/<name>.md; the Lead writes the brief to ${briefPath}.`}
 - When a fact about the outside world decides something and the sources do not settle it, check it with web search, which costs nothing extra on this model, and cite the page. A search result is a candidate until a second identifier matches.
 - Budget: at most ${briefWords} words. Cut explanation, never facts, rules, or numbers.
 - Quote verbatim, never paraphrase: rules and requirements, statements from the owner or user, required or forbidden wording, legal and claim language, names, numbers, and dates. Paraphrase only background explanation.
@@ -131,7 +131,7 @@ This swarm reads the sources named in the objective and context and writes one b
   6. Conflicts and gaps: where sources disagree (quote both) and what no source answers.
   7. Source map: every source read, one line each on what it holds; sources skipped and why.
 - Split large, independent source sets if useful. Check quotations against their source lines, coverage against the source map and the brief against the word budget.
-- The FINAL REPORT Summary gives the brief path, its word count, the number of sources covered, and the open conflicts.`;
+- The FINAL REPORT Summary gives ${inline ? 'the word count' : 'the brief path, its word count'}, the number of sources covered, and the open conflicts.`;
 }
 
 /** A separate verification pass when the coordinator requests one. */
@@ -166,13 +166,13 @@ export function buildParallelSection(parallel, isolated = true) {
   if (!isolated) {
     return `PARALLEL JOB
 This swarm is job ${parallel.jobId} of queue ${parallel.queueId}. Other swarms are working in this same directory at the same time.
-- ${scopes} A file you did not change may change under you: it is another job's work, so do not revert, reformat, or "fix" it.
+- ${scopes}${parallel.hybrid?.readOnly ? ' Read only. Do not change any workspace files or request write permission.' : ''} A file you did not change may change under you: it is another job's work, so do not revert, reformat, or "fix" it.
 - Do not wait for the other jobs, and do not rely on anything they have not finished.`;
   }
   return `PARALLEL JOB
 This swarm is job ${parallel.jobId} of queue ${parallel.queueId}. Other swarms are working on this repository at the same time, each in its own copy, and the coordinator applies every patch to one checkout afterwards.
 - ${scopes} Another job's patch has to apply beside yours, so do not reformat, rename, or reorganize anything outside that.
-- If the job cannot be done without touching a file other jobs are likely to touch (a lockfile, a shared index or config), make the smallest edit there and name the file under Handoff.
+- If the job cannot be done without touching a file other jobs are likely to touch (a lockfile, a shared index or config), leave undeclared files untouched and describe any needed shared edit under Handoff for the coordinator.
 - You cannot see the other jobs' work and must not wait for it. Build on the repository as you find it.`;
 }
 
@@ -188,7 +188,7 @@ This swarm is stopped at ${limits.join(' or ')}, whichever comes first. That is 
 
 function modeSection(spec) {
   if (spec.mode === 'refactor') return `${buildRefactorSection()}\n\n`;
-  if (spec.mode === 'brief') return `${buildBriefSection({ briefPath: spec.briefPath ?? 'brief.md', briefWords: spec.briefWords ?? 12000, notesDir: spec.notesDir ?? 'notes' })}\n\n`;
+  if (spec.mode === 'brief') return `${buildBriefSection({ inline: Boolean(spec.parallel?.hybrid), briefPath: spec.briefPath ?? 'brief.md', briefWords: spec.briefWords ?? 12000, notesDir: spec.notesDir ?? 'notes' })}\n\n`;
   if (spec.mode === 'verify') return `${buildVerifySection()}\n\n`;
   return '';
 }
@@ -219,7 +219,9 @@ ${spec.roles?.length ? `ROLE HINTS FROM THE COORDINATOR\n${bullet(spec.roles)}\n
 3. Monitor with list_agents, team_task_list and wait_agent. Messages and finished teammates wake you. A task changing on the board does not wake you. Notify affected teammates with send_message. It also restarts a finished teammate with its memory intact. Use interrupt_agent to stop stuck or misdirected work before reassigning it. Wait for required teammates before reporting.
 
 COORDINATION
+- The coordinator owns scope, assignments across swarms, specialist choices and final acceptance. Within the assignment, parallelize independent tasks, sequence dependencies, and ask the coordinator for a specialist when needed. If two attempts fail for the same reason, change the approach or report the blocker with evidence. Stop when the criteria are met.
 - After wait_agent and before finishing, read mcp__findings__list_findings since the last id seen. Apply new coordinator steers once per id. A steer beginning "TASK REQUEST" becomes a task with team_task_create.
+- A ledger entry or message whose author is not on your team comes from a specialist the coordinator put beside you (a designer, writer or reviewer). Use what it tells you and answer its question with a result naming the id. It does not change your scope.
 - Record questions for the coordinator via mcp__findings__record_finding with type question and scope coordinator. Record answers as results naming the question id. Use ask_user_question only if no work can continue until the coordinator replies.
 - This team cannot generate raster images. When needed, write the prompts and specifications (file, dimensions, placement, alt text, content constraints) and ask the coordinator to generate them. Then verify, crop and place them. You can write SVG directly.
 - For EPERM, spawn or sandbox escalation errors from builds, tests or installs, record the exact error as a failure and stop that workstream so the coordinator can change permissions.
@@ -237,9 +239,9 @@ FINAL REPORT (end with exactly these headings, keep simple jobs to one line per 
 ## Summary
 What was done and whether the acceptance criteria are met.
 ## Changes
-Changed files and purpose. Omit routine coordination.
+${spec.mode === 'brief' && spec.parallel?.hybrid ? 'The full brief, with sources. Do not write files.' : 'Changed files and purpose. Omit routine coordination.'}
 ## Verification
-Name each check and outcome briefly. Show diagnostic details only for failures. Say what was unverified.
+Tie each criterion to an observed result and command or source. Identify independent checks and the version tested. Show diagnostic details only for failures. Say what was unverified.
 ## Unresolved
 Open problems, risks, and findings of type warning or failure that remain. Write "None" when empty.
 ## Handoff
@@ -250,16 +252,32 @@ export function buildSteerPrompt(instruction, findingId) {
   return `[Coordinator steer]${findingId ? ` (${findingId})` : ''}\n${instruction.trim()}\n\nApply this now. If delegated work changes, update the task board and tell affected teammates. Continue until the FINAL REPORT is complete.`;
 }
 
+/** A ledger entry a specialist asked to have delivered: information for the Lead, never a change of scope. */
+export function buildPeerPrompt(author, finding) {
+  return `[Message from ${author}, a specialist working beside your team for the coordinator] (${finding.id})\n${finding.message.trim()}\n\nUse it where it applies. It does not change your objective or scope; only a coordinator steer does. If it asks something, answer with mcp__findings__record_finding type result naming ${finding.id}. Then continue until the FINAL REPORT is complete, repeating it in full if you had already written it.`;
+}
+
 /** Split a FINAL REPORT into its sections when the Lead followed the format. */
 export function parseReport(text) {
   const sections = {};
   const pattern = /^##\s+(Summary|Changes|Verification|Unresolved|Handoff)\s*$/gim;
-  const matches = [...(text ?? '').matchAll(pattern)];
-  if (!matches.length) return null;
+  // Preserve offsets into the original report while hiding examples in Markdown fences.
+  let fence;
+  const visible = (text ?? '').replace(/^[^\r\n]+/gm, (line) => {
+    const mark = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (mark && mark[1].startsWith(fence) && !mark[2].trim()) fence = undefined;
+      return 'x'.repeat(line.length);
+    }
+    if (mark) fence = mark[1];
+    return line;
+  });
+  const matches = [...visible.matchAll(pattern)];
+  if (matches.length !== REPORT_HEADINGS.length || new Set(matches.map((m) => m[1].toLowerCase())).size !== REPORT_HEADINGS.length) return null;
   matches.forEach((match, index) => {
     const start = match.index + match[0].length;
     const end = index + 1 < matches.length ? matches[index + 1].index : text.length;
     sections[match[1].toLowerCase()] = text.slice(start, end).trim();
   });
-  return sections;
+  return Object.values(sections).every(Boolean) ? sections : null;
 }

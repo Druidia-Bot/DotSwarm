@@ -136,7 +136,10 @@ test('a runtime that exits after the Lead finished is stopped, not failed, and r
   await swarm.client.close();
   assert.equal(swarm.phase, 'stopped');
   assert.equal(swarm.error, null);
-  assert.equal((await swarm.result()).error, undefined);
+  const result = await swarm.result();
+  assert.equal(result.error, undefined);
+  assert.equal(result.complete, true);
+  assert.equal(result.review.stage, 'reported');
   // state.json is replaced whole, never rewritten in place, so no reader sees half of it.
   assert.deepEqual(fs.readdirSync(swarm.dir).filter((f) => f.endsWith('.tmp')), []);
   assert.equal(JSON.parse(fs.readFileSync(path.join(swarm.dir, 'state.json'), 'utf8')).phase, 'stopped');

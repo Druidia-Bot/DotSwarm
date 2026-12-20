@@ -117,6 +117,12 @@ test('the Lead\'s latest message is kept whole, so a long report keeps its Hando
   assert.equal(state.lastLeadText(), report);
   assert.match(state.lastLeadText().slice(-40), /Read queue\.mjs first\.$/);
   assert.equal(state.sessions.get('root').messages.at(-1).text.length, 4000, 'the per-message history stays capped');
+  // One real report in twenty runs past 24,000 characters; cut there, it would lose its last sections.
+  // A hybrid brief job returns its whole brief inside the report, up to 30,000 words.
+  const long = report.replace('- a change\n', '- a change\n'.repeat(20_000));
+  assert.ok(long.length > 200_000);
+  say('root', long);
+  assert.equal(state.lastLeadText(), long);
   say('root', 'A short follow-up.');
   assert.equal(state.lastLeadText(), 'A short follow-up.');
   assert.equal(new SwarmState('root').lastLeadText(), '');

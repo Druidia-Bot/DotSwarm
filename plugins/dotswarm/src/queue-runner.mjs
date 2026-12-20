@@ -2,15 +2,16 @@
 // jobs, keeps the leases alive while their swarms run, collects each result and stops the runtime,
 // puts back what failed, and applies the finished patches to the checkout. Fan-out is many swarms,
 // never a bigger team.
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DEFAULTS, LIMITS, limitOf, maxSwarms, tokenPrices, toPosix } from './config.mjs';
 import { liveSlots, providerHold, readHalt, throttled } from './control.mjs';
-import { parseReport } from './prompt.mjs';
 import { JobQueue, driverAlive, jobCounts } from './queue.mjs';
-import { git } from './swarm.mjs';
+import { withAcceptedPatch } from './outcomes.mjs';
+import { scopes as normalizeScopes } from './planning.mjs';
 
 const TICK_MS = 3000;
 const BEAT_MS = 15_000;
@@ -32,7 +33,7 @@ export function normalizeJobs(jobs) {
     const objective = String(job?.objective ?? '').trim();
     if (!objective) throw new Error(`jobs[${index}].objective is required`);
     const criteria = strings(job.acceptance_criteria);
-    const scopes = strings(job.write_scopes);
+    const scopes = normalizeScopes(job.write_scopes);
     return {
       objective,
       ...(job.plan ? { plan: String(job.plan) } : {}),
@@ -77,10 +78,10 @@ function jobInput(data, job) {
     acceptance_criteria: [...(s.acceptanceCriteria ?? []), ...(job.acceptanceCriteria ?? [])],
     context: [s.context, job.context].filter(Boolean).join('\n\n') || undefined,
     workspace: data.workspace,
-    mode: s.mode,
+    mode: job.hybrid?.mode ?? s.mode,
     max_agents: s.maxAgents,
-    isolate: s.isolate,
-    permission_mode: s.permissionMode,
+    isolate: job.hybrid ? Boolean(job.writeScopes?.length) : s.isolate,
+    permission_mode: job.hybrid?.readOnly ? 'read-only' : s.permissionMode,
     model: s.model,
     reasoning_effort: s.reasoningEffort,
     max_tokens: s.maxTokens,
@@ -98,9 +99,12 @@ function jobResult(swarm, result) {
   const unresolved = String(result.report.unresolved ?? '').trim();
   return {
     swarmId: swarm.id,
+    revision: result.review?.revision,
+    independentReview: result.git?.independentReview,
+    outsideScope: result.git?.outsideScope,
     summary: String(result.report.summary ?? '').trim().slice(0, 400),
     ...(unresolved && !/^none\.?$/i.test(unresolved) ? { unresolved: unresolved.slice(0, 400) } : {}),
-    changedFiles: result.git?.changedFiles ?? 0,
+    changedFiles: swarm.spec.parallel?.hybrid?.readOnly ? undefined : result.git?.changedFiles ?? 0,
     ...(result.git?.patch ? { patch: result.git.patch, repo: result.git.repo } : {}),
     ...(result.git?.error ? { gitError: String(result.git.error).slice(0, 300) } : {}),
     ...(result.brief && !result.brief.missing ? { brief: result.brief.path } : {}),
@@ -127,6 +131,8 @@ const finishedRow = (job) => (job.state === 'done'
   ? {
     job: job.id, state: 'done', title: job.objective.slice(0, 80), swarmId: job.result.swarmId, summary: job.result.summary.slice(0, 200),
     changedFiles: job.result.changedFiles,
+    ...(job.hybrid ? { taskId: job.hybrid.taskId, independentReview: job.hybrid.independent || Boolean(job.result.independentReview) } : {}),
+    ...(job.result.outsideScope ? { outsideScope: job.result.outsideScope.slice(0, 3) } : {}),
     ...(job.result.unresolved ? { unresolved: job.result.unresolved.slice(0, 200) } : {}),
     ...(job.result.openQuestions ? { openQuestions: job.result.openQuestions } : {}),
     ...(job.result.ledgerOpen ? { ledgerOpen: job.result.ledgerOpen } : {}),
@@ -327,7 +333,7 @@ export class QueueRunner extends EventEmitter {
     if (previous) return this.swarms.resume(previous.id, { instruction: retryInstruction(job), onCreated });
     if (job.swarms.length || job.superseded?.length) await this.#discardAttempts(job);
     if (this.#disposed) throw new Error('the queue stopped before this job started');
-    return this.swarms.start(jobInput(data, job), { parallel: { queueId: data.id, jobId: job.id, ...(job.writeScopes ? { writeScopes: job.writeScopes } : {}) }, onCreated });
+    return this.swarms.start(jobInput(data, job), { parallel: { queueId: data.id, jobId: job.id, ...(job.hybrid ? { hybrid: job.hybrid } : {}), ...(job.writeScopes ? { writeScopes: job.writeScopes } : {}) }, onCreated });
   }
 
   /** When a job's swarm has stopped working, record the outcome, end its runtime, and free the lease. */
@@ -336,8 +342,7 @@ export class QueueRunner extends EventEmitter {
     if (!swarm || run.settling) return;
     const { phase } = swarm;
     if (phase !== 'idle' && phase !== 'failed' && phase !== 'stopped') return;
-    const over = (phase === 'idle' || (phase === 'stopped' && !swarm.limitHit)) && !swarm.problem;
-    const report = over ? parseReport(swarm.state.lastLeadText()) : null;
+    const report = swarm.reportReady;
     // A Lead that went quiet on a question for the coordinator is waiting, not finished.
     if (phase === 'idle' && !swarm.problem && !report && swarm.openQuestions(1).length) return;
     run.settling = true;
@@ -346,6 +351,7 @@ export class QueueRunner extends EventEmitter {
     try {
       if (report) {
         const result = await swarm.result();
+        if (!result.complete || !result.review?.revision) throw new Error('Report changed during collection. Check the latest work before retrying.');
         await swarm.stop().catch(() => {});
         this.queue.complete(jobId, this.owner, jobResult(swarm, result), { tokens });
       } else {
@@ -421,9 +427,9 @@ export class QueueRunner extends EventEmitter {
       ...(hold ? { providerHold: `${hold.kind === 'quota' ? 'The DeepSeek account is out of balance' : 'DeepSeek is rate limiting'}: ${hold.active ? `no job starts before ${hold.until}` : 'jobs are starting again'}, at ${throttled(data.concurrency, hold)} at a time until it has been quiet for ten minutes.` } : {}),
       running,
       questions: this.#questions(),
-      finished: fresh.slice(-FINISHED_ROWS).map(finishedRow),
+      finished: fresh.slice(0, FINISHED_ROWS).map(finishedRow),
       ...(fresh.length > FINISHED_ROWS ? { finishedOmitted: fresh.length - FINISHED_ROWS } : {}),
-      latestSeq: data.seq,
+      latestSeq: fresh.length > FINISHED_ROWS ? fresh[FINISHED_ROWS - 1].seq : data.seq,
       ...(failed.length ? { failedJobs: failed } : {}),
       unmerged: data.jobs.filter((j) => j.state === 'done' && j.result.patch && j.merged?.status !== 'applied').length,
       cost: this.#cost(data),
@@ -497,16 +503,19 @@ export class QueueRunner extends EventEmitter {
       const { patch, repo, swarmId } = job.result;
       let merged;
       // No patch because the diff could not be taken is not the same as no changes: the work is still in the worktree.
-      if (job.result.gitError) merged = { status: 'error', detail: `the job's changes could not be collected (${job.result.gitError}); its worktree is kept` };
+      if (job.result.gitError) merged = { status: 'error', detail: `the job's changes could not be collected (${job.result.gitError}); nothing was applied, and its worktree is left as it is` };
       else if (!patch) merged = { status: 'nothing-to-apply' };
       else {
         try {
-          // Checked first, so a patch that does not fit leaves the checkout exactly as it was.
-          await git(repo, [...base, '--check', patch]);
-          await git(repo, [...base, patch]);
+          withAcceptedPatch(job.result, (input) => {
+            execFileSync('git', [...base, '-'], { cwd: repo, input, windowsHide: true, stdio: 'pipe', env: { ...process.env, LC_ALL: 'C' } });
+          });
           merged = { status: 'applied' };
         } catch (error) {
-          merged = { status: 'conflict', detail: String(error.stderr || error.message).trim().slice(0, 500) };
+          const detail = String(error.stderr || error.message).trim();
+          const conflict = Number.isInteger(error.status) && /patch does not apply|already exists in working directory|does not exist in working directory|no such file or directory|wrong type|patch failed:|does not match index/i.test(detail);
+          const status = error.code === 'REVIEW_REQUIRED' ? 'review' : conflict ? 'conflict' : 'error';
+          merged = { status, detail: detail.slice(0, 500) };
         }
       }
       merged.at = new Date().toISOString();
@@ -527,14 +536,16 @@ export class QueueRunner extends EventEmitter {
       }
     }
     this.emit('change');
+    const hints = [];
+    if (out.conflicts.some((c) => c.status === 'review')) hints.push('Review the named swarm with swarm_review. Accept only verified work.');
+    if (out.conflicts.some((c) => c.status === 'error')) hints.push('Inspect the error and retained worktree. Correct the environment or submit fresh work for a missing or changed artifact.');
+    if (out.redone?.length) hints.push(out.redone.join(', ') + ' requeued. Wait for new results and review them before merging.');
+    else if (out.redoError) hints.push('Requeue failed. Submit new jobs for conflicting patches.');
+    else if (out.conflicts.some((c) => c.status === 'conflict')) hints.push('Merge again with redo_conflicts true to redo conflicting jobs against the current checkout.');
     return {
       ...out,
       ...(notRemoved.length ? { worktreesNotRemoved: notRemoved } : {}),
-      ...(out.conflicts.length ? {
-        hint: out.redone?.length ? `${out.redone.join(', ')} went back into the queue and will be redone on the checkout as it now stands; wait with swarm_queue_status and merge again.`
-          : out.redoError ? `The conflicting jobs could not be put back (${out.redoError}). Queue them again as new jobs, or apply the patch listed for each by hand.`
-            : 'A conflict left the checkout untouched for that job. Merge again with redo_conflicts true to have those jobs redone on the checkout as it now stands, or apply the patch listed for it by hand.',
-      } : {}),
+      ...(hints.length ? { hint: hints.join(' ') } : {}),
     };
   }
 
@@ -587,9 +598,13 @@ export class QueueManager {
   }
 
   /** Create a queue, add its first jobs, and start running it. */
-  create(input) {
+  create(input, { hybrid = false } = {}) {
     const spec = normalizeQueue(input);
     const jobs = normalizeJobs(input.jobs);
+    if (hybrid) {
+      spec.settings.hybrid = true;
+      jobs.forEach((job, i) => { job.hybrid = input.jobs[i].hybrid; });
+    }
     const queue = JobQueue.create(spec);
     const jobIds = queue.add(jobs);
     // Driven before it is remembered: a runner that could not start driving must not be handed out again.
@@ -601,6 +616,7 @@ export class QueueManager {
   /** Add jobs to an existing queue; they run under whichever process drives it. */
   add(id, jobs) {
     const runner = this.get(id);
+    if (runner.queue.read().settings.hybrid) throw new Error('Use swarm_dispatch for the next approved group.');
     const jobIds = runner.queue.add(normalizeJobs(jobs));
     runner.kick();
     return { runner, jobIds };

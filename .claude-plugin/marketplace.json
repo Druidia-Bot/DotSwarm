@@ -10,8 +10,8 @@
     {
       "name": "dotswarm",
       "source": "./plugins/dotswarm",
-      "description": "Delegate planned coding work to a DeepSeek agent team with a shared task board, direct messages, and a findings ledger.",
-      "version": "1.11.0",
+      "description": "Give your AI a workforce. Your session coordinates local teams, checks evidence and decides which changes to accept.",
+      "version": "1.13.0",
       "category": "productivity"
     }
   ]

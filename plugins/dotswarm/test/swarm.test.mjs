@@ -433,6 +433,12 @@ test('brief and verify swarms work in place; a brief swarm reports its brief', a
   fs.writeFileSync(swarm.briefPath, 'word '.repeat(swarm.spec.briefWords * 2));
   assert.equal((await swarm.result()).brief.text, undefined, 'an oversized brief is not inlined');
   assert.match(fs.readFileSync(path.join(swarm.dir, 'handoff.md'), 'utf8'), /Brief: .*brief\.md \(read this instead of the sources\)/);
+  // A finished brief stays inline when the runtime goes away after the Lead finished.
+  fs.writeFileSync(swarm.briefPath, 'one two three four');
+  await swarm.client.close();
+  const exited = await swarm.result();
+  assert.equal(exited.complete, true);
+  assert.equal(exited.brief.text, 'one two three four');
 });
 
 test('a design swarm result lists its final screenshots', async (t) => {
@@ -649,6 +655,23 @@ test('a finished swarm does not keep accumulating work time while it sits idle',
   assert.ok(worked <= idleAt - Date.parse(swarm.startedAt) + 20, `workedMs ${worked} counts idle time`);
 });
 
+test('stopping a finished swarm keeps its report complete and reviewable', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const manager = new SwarmManager({ launch: fakeLaunch('normal') });
+  t.after(() => manager.shutdownAll());
+  const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1 });
+  assert.equal(await swarm.waitForAttention(5000), 'idle');
+  assert.equal(swarm.status().reportReady, true);
+  await swarm.stop();
+  assert.equal(swarm.phase, 'stopped');
+  const result = await swarm.result();
+  assert.equal(result.complete, true);
+  assert.equal(result.review?.stage, 'reported');
+  assert.ok(result.review?.revision);
+  assert.equal(swarm.status().reportReady, true);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(swarm.dir, 'review.json'), 'utf8')).stage, undefined, 'the review is a report, not an interruption');
+});
+
 test('a halt during startup stops the swarm and fails the start, and a shutdown during startup launches nothing', async (t) => {
   const repo = tempGitRepo();
   const control = await import('../src/control.mjs');
@@ -743,4 +766,74 @@ test('a start that fails before launching its runtime gives its slot back', asyn
   } finally {
     process.env.DOTSWARM_HOME = previousHome;
   }
+});
+
+test('a halt stops a swarm whose Lead had already finished without costing it its report', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const control = await import('../src/control.mjs');
+  const manager = new SwarmManager({ launch: fakeLaunch('normal') });
+  t.after(async () => { await manager.shutdownAll(); control.clearHalt(); });
+  const swarm = await manager.start({ objective: 'Make hello.txt', workspace, max_agents: 1 });
+  assert.equal(await swarm.waitForAttention(5000), 'idle');
+  await manager.haltAll('stop everything');
+  assert.deepEqual([swarm.phase, swarm.limitHit.kind, swarm.reportReady], ['stopped', 'halt', true]);
+  const result = await swarm.result();
+  assert.equal(result.complete, true, 'the finished work is still a complete, reviewable result');
+  assert.equal(result.review.stage, 'reported');
+
+  // A swarm halted in the middle of its work has no report to trust.
+  control.clearHalt();
+  const busy = new SwarmManager({ launch: fakeLaunch('hold') });
+  t.after(() => busy.shutdownAll());
+  const working = await busy.start({ objective: 'x', workspace });
+  await busy.haltAll('again');
+  assert.deepEqual([working.phase, working.reportReady, (await working.result()).complete], ['stopped', false, false]);
+});
+
+test('a subagent beside the team reads the ledger, records under its own name, and can wake the Lead', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const manager = new SwarmManager({ launch: fakeLaunch('normal') });
+  t.after(() => manager.shutdownAll());
+  const swarm = await manager.start({ objective: 'Make hello.txt', workspace, max_agents: 1 });
+  assert.equal(await swarm.waitForAttention(5000), 'idle');
+  swarm.findings.append({ author: 'lead', type: 'discovery', scope: 'src', message: 'tokens live in theme.css' });
+  assert.deepEqual(await swarm.ledger(), { latestId: 'F-001', entries: ['F-001 [discovery] (src) by lead: tokens live in theme.css'] });
+
+  const noted = await swarm.ledger({ author: 'dotswarm-reviewer', type: 'warning', scope: 'src', message: 'hello.txt has no trailing newline' });
+  assert.deepEqual(noted, { recorded: 'F-002', latestId: 'F-002' });
+  assert.equal(swarm.phase, 'idle', 'recording wakes nobody');
+  assert.deepEqual((await swarm.ledger({ since: 'F-001' })).entries, ['F-002 [warning] (src) by dotswarm-reviewer: hello.txt has no trailing newline']);
+  assert.deepEqual((await swarm.ledger({ type: 'discovery' })).entries.length, 1);
+
+  // A question reaches the coordinator the way a team member's does.
+  await swarm.ledger({ author: 'dotswarm-designer', type: 'question', scope: 'coordinator', message: 'Which brand colour?' });
+  assert.deepEqual(swarm.status().openQuestions.map((q) => [q.id, q.author]), [['F-003', 'dotswarm-designer']]);
+
+  // It signs with its own name and never steers.
+  const entry = { type: 'warning', scope: 'src', message: 'x' };
+  await assert.rejects(swarm.ledger(entry), /author is required/);
+  await assert.rejects(swarm.ledger({ ...entry, author: 'Lead' }), /belongs to the team/);
+  await assert.rejects(swarm.ledger({ ...entry, author: 'worker' }), /belongs to the team/);
+  await assert.rejects(swarm.ledger({ ...entry, author: 'dotswarm-writer', type: 'steer' }), /Only the coordinator steers/);
+  await assert.rejects(swarm.ledger({ ...entry, author: 'dotswarm-writer', type: 'note' }), /type must be one of/);
+  assert.equal(swarm.findings.readAll().length, 3, 'a refused entry is not recorded');
+
+  // to_lead is a message to the Lead: its next turn, named as coming from the specialist.
+  const sent = await swarm.ledger({ author: 'dotswarm-designer', type: 'decision', scope: 'design', message: 'Use the tokens in theme.css', toLead: true });
+  assert.deepEqual([sent.recorded, sent.delivered, swarm.phase], ['F-004', true, 'running']);
+  assert.equal(await swarm.waitForAttention(5000, { sinceFinding: 'F-004' }), 'idle');
+  const prompt = swarm.inspect('prompts').at(-1);
+  assert.equal(prompt.kind, 'message');
+  assert.match(prompt.text, /^\[Message from dotswarm-designer, a specialist working beside your team for the coordinator\] \(F-004\)\nUse the tokens in theme\.css/);
+  assert.deepEqual(swarm.status().steers, { sent: 0, read: 0 }, 'a message is not a steer');
+  assert.equal(swarm.reportReady, true);
+
+  // Once the runtime is gone the entry is still recorded, and any server process on the machine reads it.
+  await swarm.stop();
+  const late = await swarm.ledger({ author: 'dotswarm-reviewer', type: 'failure', scope: 'src', message: 'hello.txt is empty', toLead: true });
+  assert.deepEqual([late.recorded, late.delivered], ['F-005', false]);
+  assert.match(late.note, /not woken: swarm sw-\S+ is stopped/);
+  const elsewhere = new SwarmManager({ launch: fakeLaunch('normal') }).get(swarm.id);
+  assert.deepEqual((await elsewhere.ledger({ since: 'F-004' })).entries, ['F-005 [failure] (src) by dotswarm-reviewer: hello.txt is empty']);
+  assert.equal((await elsewhere.ledger({ author: 'dotswarm-reviewer', type: 'result', scope: 'src', message: 'F-005 withdrawn' })).recorded, 'F-006');
 });

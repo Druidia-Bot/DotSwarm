@@ -2,6 +2,7 @@
   "mcpServers": {
     "dotswarm": {
       "command": "node",
+      "env": { "DOTSWARM_PLUGIN_HOST": "claude" },
       "args": ["${CLAUDE_PLUGIN_ROOT}/server.mjs"]
     }
   }

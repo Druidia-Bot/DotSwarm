@@ -1,7 +1,7 @@
 {
   "name": "dotswarm",
-  "version": "1.11.0",
-  "description": "Hand planned coding work to a DeepSeek Flash agent team that coordinates through a shared task board, direct messages, and a findings ledger while your model supervises.",
+  "version": "1.13.0",
+  "description": "Give your AI a workforce. Your session coordinates local teams, checks evidence and decides which changes to accept.",
   "author": {
     "name": "Druidia Bot",
     "url": "https://github.com/Druidia-Bot"

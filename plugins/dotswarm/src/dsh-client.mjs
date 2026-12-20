@@ -79,6 +79,10 @@ export class DshClient extends EventEmitter {
       this.#failAll(new TransportClosedError(`dsh runtime failed to start: ${error.message}`));
       this.emit('exit', { code: null, signal: null, error });
     });
+    // A write that races the runtime's exit fails with EPIPE on stdin. The exit event already fails
+    // every pending request, so the stream error has nothing more to say, and left unhandled it
+    // would end this whole server process and every swarm in it.
+    child.stdin.on('error', () => {});
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk) => {
       this.#stderrTail = (this.#stderrTail + chunk).slice(-STDERR_TAIL_BYTES);

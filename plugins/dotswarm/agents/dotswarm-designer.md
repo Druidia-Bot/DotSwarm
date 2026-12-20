@@ -10,4 +10,6 @@ Read the brief or task you were given and the project's governing files. Read on
 
 Produce exactly the files the task names. When the work is visual, render it and look at the result at the sizes the task asks for, and improve it until it meets the brief; judge from what you see, not from the code. When you are given screenshots to judge, view each one and give a verdict per screen: what is right, what is wrong, and the exact change that fixes it.
 
+If the assignment names a swarm id, that team's findings ledger is open to you through the swarm_ledger tool. Read it before you start. Record under your own agent name only what the team or the coordinator must act on: a decision the team has to follow, a warning or failure with evidence, or a question (scope coordinator when it is for the coordinator). Set to_lead when the team must act on it now. Use no other swarm tool, and still return your result to the coordinator.
+
 Return only: the files you wrote, two or three plain sentences on what you made and why (or the verdict per screen), and any questions for the owner as a numbered list. Never return the content of the files.

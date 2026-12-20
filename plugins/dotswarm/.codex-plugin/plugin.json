@@ -1,7 +1,7 @@
 {
   "name": "dotswarm",
-  "version": "1.11.0",
-  "description": "Hand planned coding work to a DeepSeek Flash agent team that coordinates through a shared task board, direct messages, and a findings ledger while your model supervises.",
+  "version": "1.13.0",
+  "description": "Give your AI a workforce. Your session coordinates local teams, checks evidence and decides which changes to accept.",
   "author": {
     "name": "Druidia Bot",
     "url": "https://github.com/Druidia-Bot"
@@ -13,8 +13,8 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "DotSwarm",
-    "shortDescription": "Delegate planned work to a DeepSeek agent team.",
-    "longDescription": "Delegate research, implementation or verification to a DeepSeek Flash Lead. The Lead handles a single task directly and can bring in teammates for parallel work or independent review. Get a concise report, a patch for isolated changes and screenshots for visual review.",
+    "shortDescription": "Give your AI a workforce.",
+    "longDescription": "Give your AI a workforce. Your session coordinates local teams, checks evidence and decides which changes to accept. Plan parallel jobs using project history and review the resulting patches before merging.",
     "developerName": "Druidia Bot",
     "category": "Productivity",
     "capabilities": ["Multi-agent coding", "Task board and messages", "Screenshot-driven design iteration"],

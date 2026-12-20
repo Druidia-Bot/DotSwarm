@@ -31,8 +31,8 @@ test('the Codex plugin launcher starts the MCP server, installs the subagents, a
   assert.equal(client.getServerVersion().name, 'dotswarm');
   const tools = (await client.listTools()).tools;
   assert.deepEqual(tools.map((tool) => tool.name).sort(), [
-    'swarm_answer', 'swarm_doctor', 'swarm_halt', 'swarm_inspect', 'swarm_list', 'swarm_queue_add', 'swarm_queue_merge', 'swarm_queue_status',
-    'swarm_queue_stop', 'swarm_result', 'swarm_resume', 'swarm_setup', 'swarm_start', 'swarm_status', 'swarm_steer', 'swarm_stop', 'swarm_task_add',
+    'swarm_answer', 'swarm_dispatch', 'swarm_doctor', 'swarm_halt', 'swarm_inspect', 'swarm_ledger', 'swarm_list', 'swarm_plan', 'swarm_queue_add', 'swarm_queue_merge', 'swarm_queue_status',
+    'swarm_queue_stop', 'swarm_result', 'swarm_resume', 'swarm_review', 'swarm_setup', 'swarm_start', 'swarm_status', 'swarm_steer', 'swarm_stop', 'swarm_task_add',
   ]);
   for (const tool of tools) assert.doesNotMatch(tool.description, /Claude|Codex|GPT/, `${tool.name} names no model or product`);
   for (const name of ['swarm_start', 'swarm_resume', 'swarm_queue_add']) {
@@ -40,6 +40,14 @@ test('the Codex plugin launcher starts the MCP server, installs the subagents, a
     assert.ok(properties.token_budget && properties.max_minutes, `${name} takes the limits the runtime enforces`);
   }
   assert.match(client.getInstructions(), /swarm_queue_add/);
+  const proposal = await json('swarm_plan', { workspace: dataHome, tasks: [{ id: 'a', write_scopes: ['auth.js'] }] });
+  assert.ok(proposal.waves[0][0].review);
+  const local = await json('swarm_dispatch', { workspace: dataHome, tasks: [
+    { id: 'art', kind: 'image', objective: 'Use the image specification' },
+  ] });
+  assert.equal(local.host[0].agent, 'dotswarm-imager');
+  assert.deepEqual(local.launched, []);
+  assert.equal(proposal.history.runs, 0);
   const report = await json('swarm_doctor');
   assert.ok(Array.isArray(report.checks) && report.checks.length >= 4);
   assert.match(report.keyFile, /dsh-home[\\/]\.env$/);
@@ -74,7 +82,7 @@ test('the Codex plugin launcher starts the MCP server, installs the subagents, a
 
   // Starting the server is enough to get the subagents; swarm_setup is only for the DeepSeek side.
   assert.deepEqual(fs.readdirSync(path.join(codexHome, 'agents')).sort(),
-    ['dotswarm-designer.toml', 'dotswarm-imager.toml', 'dotswarm-writer.toml']);
+    ['dotswarm-designer.toml', 'dotswarm-imager.toml', 'dotswarm-reviewer.toml', 'dotswarm-writer.toml']);
 });
 
 test('with a DotBot client and key the coordinator gets skill search and a skills argument', async () => {
@@ -125,6 +133,15 @@ test('a host that loads plugin agents itself gets no Codex agents and is told wh
   await client.connect(transport);
   try {
     assert.match(client.getInstructions(), /this host has no image subagent/);
+    const delegated = await client.callTool({ name: 'swarm_dispatch', arguments: { workspace: ROOT, tasks: [
+      { id: 'art', kind: 'image', objective: 'Create a hero', write_scopes: ['hero.png'] },
+      { id: 'design', kind: 'design', objective: 'Create layout', write_scopes: ['layout.html'] },
+    ] } });
+    const { host, launched } = JSON.parse(delegated.content[0].text);
+    assert.equal(host[0].action, 'image-specification');
+    assert.equal(host[0].agent, null);
+    assert.equal(host[1].agent, 'dotswarm:dotswarm-designer');
+    assert.deepEqual(launched, []);
     assert.doesNotMatch(client.getInstructions(), /all three are installed/);
     const report = JSON.parse((await client.callTool({ name: 'swarm_doctor', arguments: {} })).content[0].text);
     assert.ok(!report.checks.some((c) => /Codex subagents/.test(c.label)));
@@ -133,8 +150,8 @@ test('a host that loads plugin agents itself gets no Codex agents and is told wh
   } finally {
     await client.close();
   }
-  // The same designer and writer ship as plugin agents for such a host.
-  for (const name of ['dotswarm-designer', 'dotswarm-writer']) {
+  // The same reviewer, designer and writer ship as plugin agents for this host.
+  for (const name of ['dotswarm-designer', 'dotswarm-reviewer', 'dotswarm-writer']) {
     const text = fs.readFileSync(path.join(ROOT, 'agents', `${name}.md`), 'utf8');
     assert.ok(text.replace(/\r\n/g, '\n').startsWith(`---\nname: ${name}\ndescription: "`), 'front matter names the agent and quotes its description');
     assert.match(text, /^model: [a-z]+$/m);
