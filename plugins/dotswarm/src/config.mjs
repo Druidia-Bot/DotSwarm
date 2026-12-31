@@ -119,6 +119,22 @@ export function limitOf(value, envName, fallback = null) {
   return positiveInt(process.env[envName]) ?? fallback;
 }
 
+/** A setting that must be one of a few values: `fallback` when absent, an error when it is anything else. */
+export function oneOf(value, name, allowed, fallback) {
+  if (value === undefined || value === null) return fallback;
+  if (!allowed.includes(value)) throw new Error(`${name} must be one of ${allowed.join(', ')}`);
+  return value;
+}
+
+/** The directory a team works in, as the caller named it: never the one this server happens to run from. */
+export function requireWorkspace(value) {
+  const given = String(value ?? '').trim();
+  if (!path.isAbsolute(given)) throw new Error('workspace is required: the absolute path of the directory the team works in');
+  const workspace = path.resolve(given);
+  if (!fs.existsSync(workspace) || !fs.statSync(workspace).isDirectory()) throw new Error(`workspace does not exist: ${workspace}`);
+  return workspace;
+}
+
 /** An empty agents home of our own: the team must not load the user's global instructions or skills. */
 export function agentsHome() {
   return path.join(dshHome(), 'agents-home');

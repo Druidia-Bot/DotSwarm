@@ -338,7 +338,9 @@ test('spec validation', () => {
   assert.throws(() => manager.normalizeSpec({ objective: 'x', workspace: path.join(os.tmpdir(), 'nope-' + Date.now()) }), /does not exist/);
   assert.equal(manager.normalizeSpec({ objective: 'x', workspace: os.tmpdir(), max_agents: 99 }).maxAgents, 7);
   assert.equal(manager.normalizeSpec({ objective: 'x', workspace: os.tmpdir(), permission_mode: 'read-only' }).permissionMode, 'read-only');
-  assert.equal(manager.normalizeSpec({ objective: 'x', workspace: os.tmpdir(), permission_mode: 'bogus' }).permissionMode, 'danger-full-access');
+  assert.throws(() => manager.normalizeSpec({ objective: 'x', workspace: os.tmpdir(), permission_mode: 'bogus' }), /permission_mode must be one of/);
+  assert.throws(() => manager.normalizeSpec({ objective: 'x' }), /workspace is required/);
+  assert.throws(() => manager.normalizeSpec({ objective: 'x', workspace: 'relative/dir' }), /workspace is required/);
   const plain = manager.normalizeSpec({ objective: 'x', workspace: os.tmpdir() });
   assert.equal(plain.maxAgents, 1);
   assert.equal(plain.design, false);
@@ -348,7 +350,7 @@ test('spec validation', () => {
   assert.equal(design.model, 'deepseek-flash', 'the default model reads images, so design swarms keep it');
   assert.equal(manager.normalizeSpec({ objective: 'x', workspace: os.tmpdir(), design: true, model: 'deepseek-v4-pro' }).model, 'deepseek-v4-pro');
   assert.equal(manager.normalizeSpec({ objective: 'x', workspace: os.tmpdir(), mode: 'refactor' }).mode, 'refactor');
-  assert.equal(manager.normalizeSpec({ objective: 'x', workspace: os.tmpdir(), mode: 'nonsense' }).mode, 'build');
+  assert.throws(() => manager.normalizeSpec({ objective: 'x', workspace: os.tmpdir(), mode: 'nonsense' }), /mode must be one of/);
 });
 
 test('attentionReason holds routine progress and wakes on what needs the coordinator', () => {

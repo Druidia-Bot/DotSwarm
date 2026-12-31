@@ -6,8 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
-import path from 'node:path';
-import { DEFAULTS, LIMITS, limitOf, maxSwarms, tokenPrices, toPosix } from './config.mjs';
+import { DEFAULTS, LIMITS, limitOf, maxSwarms, oneOf, requireWorkspace, tokenPrices, toPosix } from './config.mjs';
 import { liveSlots, providerHold, readHalt, throttled } from './control.mjs';
 import { JobQueue, driverAlive, jobCounts } from './queue.mjs';
 import { withAcceptedPatch } from './outcomes.mjs';
@@ -46,18 +45,18 @@ export function normalizeJobs(jobs) {
 
 /** What a swarm_queue_add call that creates a queue asks for, validated. */
 export function normalizeQueue(input) {
-  const workspace = path.resolve(String(input.workspace ?? '') || process.env.DOTSWARM_WORKSPACE || process.cwd());
-  if (!fs.existsSync(workspace) || !fs.statSync(workspace).isDirectory()) throw new Error(`workspace does not exist: ${workspace}`);
+  const workspace = requireWorkspace(input.workspace);
+  const permissionMode = oneOf(input.permission_mode, 'permission_mode', DEFAULTS.permissionModes);
   const criteria = strings(input.acceptance_criteria);
   return {
     workspace,
     concurrency: clamp(input.concurrency, LIMITS.queueConcurrency, 1, maxSwarms()),
     maxAttempts: clamp(input.max_attempts, LIMITS.queueMaxAttempts, 1, MAX_ATTEMPTS_CAP),
     settings: {
-      mode: DEFAULTS.modes.includes(input.mode) ? input.mode : 'build',
+      mode: oneOf(input.mode, 'mode', DEFAULTS.modes, 'build'),
       maxAgents: clamp(input.max_agents, DEFAULTS.maxAgents, 1, DEFAULTS.maxAgentsCap),
       ...(input.isolate === undefined ? {} : { isolate: Boolean(input.isolate) }),
-      ...(DEFAULTS.permissionModes.includes(input.permission_mode) ? { permissionMode: input.permission_mode } : {}),
+      ...(permissionMode ? { permissionMode } : {}),
       ...(input.model ? { model: String(input.model) } : {}),
       ...(input.reasoning_effort ? { reasoningEffort: String(input.reasoning_effort) } : {}),
       ...(input.max_tokens ? { maxTokens: Number(input.max_tokens) } : {}),

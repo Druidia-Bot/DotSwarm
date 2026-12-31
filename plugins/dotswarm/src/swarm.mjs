@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { BENIGN_TOOL_ERRORS, DEFAULTS, LIMITS, PROFILE_NAME, dshBin, dshEnv, findingsServerPath, limitOf, swarmsDir, toPosix, tokenPrices, workDir } from './config.mjs';
+import { BENIGN_TOOL_ERRORS, DEFAULTS, LIMITS, PROFILE_NAME, dshBin, dshEnv, findingsServerPath, limitOf, oneOf, requireWorkspace, swarmsDir, toPosix, tokenPrices, workDir } from './config.mjs';
 import { acquireSlot, noteProviderTrouble, readHalt, releaseSlot, renewSlot, setHalt } from './control.mjs';
 import { changedFiles, classifyFiles, ledgerDigest, referencedIds, renderHandoff } from './digest.mjs';
 import { parseSkillRequests } from './dotbot.mjs';
@@ -1275,10 +1275,9 @@ export class SwarmManager {
   normalizeSpec(input) {
     const objective = String(input.objective ?? '').trim();
     if (!objective) throw new Error('objective is required');
-    const workspace = path.resolve(input.workspace || process.env.DOTSWARM_WORKSPACE || process.cwd());
-    if (!fs.existsSync(workspace) || !fs.statSync(workspace).isDirectory()) throw new Error(`workspace does not exist: ${workspace}`);
+    const workspace = requireWorkspace(input.workspace);
     const maxAgents = Math.max(1, Math.min(Number(input.max_agents ?? DEFAULTS.maxAgents) || DEFAULTS.maxAgents, DEFAULTS.maxAgentsCap));
-    const mode = DEFAULTS.modes.includes(input.mode) ? input.mode : 'build';
+    const mode = oneOf(input.mode, 'mode', DEFAULTS.modes, 'build');
     // Build and refactor swarms get their own worktree in a git repo. Brief swarms only read, and
     // verify swarms check and repair the coordinator's own checkout, so both work in place.
     const inPlace = mode === 'brief' || mode === 'verify';
@@ -1302,7 +1301,7 @@ export class SwarmManager {
       projectWorkspace: workspace,
       isolate,
       ...(mode === 'brief' ? { briefWords: Math.max(1000, Math.min(Number(input.brief_words ?? DEFAULTS.briefWords) || DEFAULTS.briefWords, DEFAULTS.briefWordsCap)) } : {}),
-      permissionMode: DEFAULTS.permissionModes.includes(input.permission_mode) ? input.permission_mode : DEFAULTS.permissionMode,
+      permissionMode: oneOf(input.permission_mode, 'permission_mode', DEFAULTS.permissionModes, DEFAULTS.permissionMode),
       provider: input.provider ? String(input.provider) : DEFAULTS.provider,
       model,
       reasoningEffort: input.reasoning_effort ? String(input.reasoning_effort) : undefined,

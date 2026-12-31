@@ -66,7 +66,9 @@ export function serveStdio({ name, version, tools, call, instructions, onInitial
             return;
           }
           try {
-            const result = await call(params.name, params.arguments ?? {});
+            const args = params.arguments ?? {};
+            checkArguments(tool.inputSchema, args);
+            const result = await call(params.name, args);
             reply(toolResult(result));
           } catch (error) {
             reply({ isError: true, content: [{ type: 'text', text: error?.message ?? String(error) }] });
@@ -83,6 +85,22 @@ export function serveStdio({ name, version, tools, call, instructions, onInitial
   }
 
   return { write };
+}
+
+/**
+ * Refuse the mistakes a handler would read as something else: the string "false" is truthy, and an
+ * unknown mode is not the default one. A null is dropped, so it means absent everywhere. Numbers are
+ * left to the tools, because hosts send them as strings.
+ */
+function checkArguments(schema, args) {
+  if (typeof args !== 'object' || Array.isArray(args)) throw new Error('arguments must be an object');
+  for (const [name, rule] of Object.entries(schema.properties ?? {})) {
+    if (rule.type !== 'boolean' && !rule.enum) continue;
+    if (args[name] === null) delete args[name];
+    if (args[name] === undefined) continue;
+    if (rule.type === 'boolean' && typeof args[name] !== 'boolean') throw new Error(`${name} must be a boolean`);
+    if (rule.enum && !rule.enum.includes(args[name])) throw new Error(`${name} must be one of ${rule.enum.join(', ')}`);
+  }
 }
 
 function toolResult(result) {

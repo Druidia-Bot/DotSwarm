@@ -503,7 +503,6 @@ async function call(name, args) {
     case 'swarm_inspect':
       return manager.get(args.swarm_id).inspect(String(args.scope ?? ''), args.limit ?? 10);
     case 'swarm_ledger':
-      if (args.to_lead !== undefined && typeof args.to_lead !== 'boolean') throw new Error('to_lead must be a boolean');
       return manager.get(args.swarm_id).ledger({
         author: args.author, type: args.type, scope: args.scope, message: args.message, toLead: args.to_lead === true, since: args.since, limit: args.limit,
       });
@@ -553,11 +552,8 @@ async function call(name, args) {
       return { wake, ...runner.status({ sinceSeq: args.since_seq }) };
     }
     case 'swarm_queue_merge': {
-      // A malformed list must not silently widen to every finished job, or a string flag to true.
+      // A malformed list must not silently widen to every finished job.
       if (args.jobs !== undefined && !Array.isArray(args.jobs)) throw new Error('jobs must be an array of job ids');
-      for (const flag of ['redo_conflicts', 'keep_worktrees']) {
-        if (args[flag] !== undefined && typeof args[flag] !== 'boolean') throw new Error(`${flag} must be a boolean`);
-      }
       return queues.get(String(args.queue_id)).merge({
         jobIds: Array.isArray(args.jobs) ? args.jobs.map(String) : [], redoConflicts: Boolean(args.redo_conflicts), keepWorktrees: Boolean(args.keep_worktrees),
       });

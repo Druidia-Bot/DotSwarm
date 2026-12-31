@@ -74,6 +74,8 @@ test('the Codex plugin launcher starts the MCP server, installs the subagents, a
   assert.match(await refused('swarm_queue_add', { jobs: [{ objective: 'x' }] }), /workspace is required when creating a queue/);
   assert.match(await refused('swarm_queue_merge', { queue_id: 'q-nope', jobs: 'j-001' }), /jobs must be an array of job ids/);
   assert.match(await refused('swarm_queue_merge', { queue_id: 'q-nope', redo_conflicts: 'false' }), /redo_conflicts must be a boolean/);
+  assert.match(await refused('swarm_stop', { swarm_id: 'sw-nope', remove_worktree: 'false' }), /^remove_worktree must be a boolean$/);
+  assert.match(await refused('swarm_start', { objective: 'x', workspace: dataHome, permission_mode: 'read_only' }), /^permission_mode must be one of danger-full-access, workspace-write, read-only$/);
   assert.match(await refused('swarm_resume', { swarm_id: 'sw-nope', token_budget: 'lots' }), /token_budget must be a non-negative integer/);
   assert.equal(tools.find((tool) => tool.name === 'swarm_queue_merge').inputSchema.properties.three_way, undefined);
   const unknown = await client.callTool({ name: 'swarm_queue_status', arguments: { queue_id: 'q-nope' } });

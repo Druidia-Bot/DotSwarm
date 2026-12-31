@@ -423,7 +423,10 @@ test('queue settings are validated and capped', () => {
   assert.deepEqual([normalizeQueue({ workspace, token_budget: 0, max_minutes: 0 }).settings.tokenBudget, normalizeQueue({ workspace, max_minutes: 0 }).settings.maxMinutes], [0, 0]);
   assert.equal(normalizeQueue({ workspace, concurrency: 500 }).concurrency, 8, 'no more at once than the machine allows');
   assert.equal(normalizeQueue({ workspace, max_attempts: 99 }).maxAttempts, 5);
-  assert.equal(normalizeQueue({ workspace, mode: 'nonsense' }).settings.mode, 'build');
+  assert.throws(() => normalizeQueue({ workspace, mode: 'nonsense' }), /mode must be one of/);
+  assert.throws(() => normalizeQueue({ workspace, permission_mode: 'bogus' }), /permission_mode must be one of/);
+  assert.throws(() => normalizeQueue({}), /workspace is required/);
+  assert.throws(() => normalizeQueue({ workspace: 'relative/dir' }), /workspace is required/);
   assert.throws(() => normalizeQueue({ workspace: path.join(os.tmpdir(), `nope-${Date.now()}`) }), /does not exist/);
   const queues = new QueueManager(new SwarmManager());
   assert.throws(() => queues.create({ workspace, jobs: [] }), /jobs is required/);
