@@ -120,5 +120,9 @@ export async function verifyProfile() {
   const result = await runDsh(['--profile', PROFILE_NAME, '--dump-config'], { timeout: 120_000 });
   const text = (result.stdout + '\n' + result.stderr).replace(/\r\n/g, '\n');
   const rows = profileRows(text);
-  return { ok: result.ok && Object.values(rows).every(Boolean), rows, tail: text.slice(-3000) };
+  const lines = result.stderr.split(/\r?\n/).filter((line) => line.trim());
+  const cause = result.ok
+    ? `not as this release needs: ${Object.keys(rows).filter((name) => !rows[name]).join(', ')}`
+    : (lines.find((line) => /error/i.test(line)) ?? lines[0] ?? 'it did not start').trim().slice(0, 500);
+  return { ok: result.ok && Object.values(rows).every(Boolean), rows, cause };
 }

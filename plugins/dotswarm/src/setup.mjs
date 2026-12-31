@@ -7,11 +7,15 @@ import {
   DEFAULTS, DSH_PACKAGE, DSH_VERSION, NODE_NEEDED, VERSION, dataDir, deepseekKeySource, dshBin, dshCurrent, dshHome,
   dshInstalled, harnessDir, harnessLockFile, installedDshVersion, keyFile, maxSwarms, nodeSupported, profileDir, withheldEnvNames,
 } from './config.mjs';
-import { liveSlots, readHalt, readSetup, setSetupRelease, withSetup } from './control.mjs';
+import { liveSlots, readHalt, readSetup, recordSetup, withSetup } from './control.mjs';
 import { agentsStatus, codexHome, installAgents } from './agents.mjs';
 import { profileCurrent, runDsh, verifyProfile, writeProfileFiles } from './profile.mjs';
 
 const execFileAsync = promisify(execFile);
+// Below the 11 minutes a host waits for one tool call.
+const ANSWER_WITHIN_MS = 9 * 60_000;
+/** A reason to wait that says nothing about the work: a queue keeps the job and its attempt. */
+const notReady = (message) => Object.assign(new Error(message), { code: 'NOT_SET_UP' });
 const SETS_ITSELF_UP = 'the next swarm sets this up; swarm_setup does it now';
 
 /** Whether the shipped lockfile is for the harness version this release pins. */
@@ -63,8 +67,9 @@ export async function installHarness() {
  * @param {boolean} [options.agents] install the Codex subagents; false on a host that has its own
  * @returns {Promise<{ok: boolean, steps: Array<{label: string, ok: boolean, detail?: string}>, keyFile: string, dataDir: string}>}
  */
-export function runSetup(options) {
-  return withSetup(() => setUp(options));
+export async function runSetup(options) {
+  const { error: _shownInSteps, ...report } = await withSetup(() => setUp(options));
+  return report;
 }
 
 async function setUp({ reinstall = false, agents: withAgents = true, log = () => {} } = {}) {
@@ -79,18 +84,19 @@ async function setUp({ reinstall = false, agents: withAgents = true, log = () =>
     }
 
     if (!nodeSupported()) throw new Error(`the DeepSeek Harness needs ${NODE_NEEDED}; this server runs on Node ${process.versions.node}. Update Node, restart the session, and run setup again`);
-    const install = !dshCurrent() || (reinstall && !process.env.DOTSWARM_DSH_BIN);
-    const had = installedDshVersion();
-    const open = liveSlots();
-    if (install && had && open.length) {
-      throw new Error(`${open.length} running swarm(s) still use the installed harness ${had}: ${open.join(', ')}. Wait until they finish or stop them, then try again`);
-    }
-    setSetupRelease(null);
     let locked = null;
-    if (install) {
+    const install = async () => {
+      const had = installedDshVersion();
+      const open = liveSlots();
+      if (had && open.length) {
+        throw notReady(`${open.length} running swarm(s) still use the installed harness ${had}: ${open.join(', ')}. Wait until they finish or stop them, then try again`);
+      }
+      recordSetup(VERSION, false);
       log(`Installing ${DSH_PACKAGE}@${DSH_VERSION} into ${harnessDir()}${had ? ` (replacing ${had})` : ''} (a few minutes) ...`);
       ({ locked } = await installHarness());
-    }
+    };
+    if (!dshCurrent() || (reinstall && !process.env.DOTSWARM_DSH_BIN)) await install();
+    recordSetup(VERSION, false);
     step(`harness ${DSH_PACKAGE}@${DSH_VERSION}`, dshCurrent(),
       `${dshBin()}${locked === false ? ' (installed without the shipped lockfile)' : ''}`);
     if (!dshCurrent()) throw new Error(`harness install did not produce ${DSH_PACKAGE}@${DSH_VERSION} (found ${installedDshVersion() ?? 'nothing'})`);
@@ -99,17 +105,22 @@ async function setUp({ reinstall = false, agents: withAgents = true, log = () =>
     writeProfileFiles();
     step(`profile ${profileDir()}`, profileCurrent());
 
-    const profile = await verifyProfile();
+    let profile = await verifyProfile();
+    if (!profile.ok && locked === null && !process.env.DOTSWARM_DSH_BIN) {
+      // An install that was cut short has the right version number and cannot run.
+      await install();
+      profile = await verifyProfile();
+    }
     step('profile composes with the sdk server and Agent Teams switched on', profile.ok, JSON.stringify(profile.rows));
-    if (!profile.ok) throw new Error(`profile verification failed: ${profile.tail.slice(-2000)}`);
-    setSetupRelease(VERSION);
+    if (!profile.ok) throw new Error(`the swarm profile does not work with the harness: ${profile.cause}`);
+    recordSetup(VERSION, true);
 
     const key = deepseekKeySource();
     step('DEEPSEEK_API_KEY', Boolean(key), key ? `from ${key}` : `add DEEPSEEK_API_KEY=... to ${keyFile()}`);
     return { ok: steps.every((s) => s.ok), steps, keyFile: keyFile(), dataDir: dataDir() };
   } catch (error) {
     step('setup', false, error.message.slice(0, 2000));
-    return { ok: false, steps, keyFile: keyFile(), dataDir: dataDir() };
+    return { ok: false, error, steps, keyFile: keyFile(), dataDir: dataDir() };
   }
 }
 
@@ -117,31 +128,47 @@ const older = (a, b) => a.localeCompare(b, undefined, { numeric: true }) < 0;
 
 /** Whether this release, or a newer one that left everything as this one needs it, has set the computer up. */
 function setUpForUs() {
-  const { release } = readSetup();
-  return Boolean(release) && !older(release, VERSION) && dshCurrent() && profileCurrent();
+  const { release, complete } = readSetup();
+  return complete && !older(release, VERSION) && dshCurrent() && profileCurrent();
 }
 
 /**
  * Set this computer up when that has not been done for this release, so nobody has to ask for it
  * after an install or an update. An older session that is still open never undoes a newer setup.
+ * One that takes longer than a host waits for a tool carries on by itself, and nothing starts yet.
  * @returns {Promise<string|null>} what was done, for the coordinator to pass on; null when nothing was
  */
-export async function ensureSetup() {
+export async function ensureSetup({ answerWithinMs = ANSWER_WITHIN_MS } = {}) {
   if (!readSetup().busy && setUpForUs()) return null;
-  return withSetup(async () => {
+  const work = withSetup(async () => {
     // Another session may have done it while this one waited.
     if (setUpForUs()) return null;
     const { release } = readSetup();
     if (release && older(VERSION, release)) {
-      throw new Error(`DotSwarm ${release} has set this computer up, and this session still runs ${VERSION}. Start a new session so the updated plugin loads. Call swarm_setup only if the user went back to ${VERSION} on purpose.`);
+      throw notReady(`DotSwarm ${release} has set this computer up, and this session still runs ${VERSION}. Start a new session so the updated plugin loads. Call swarm_setup only if the user went back to ${VERSION} on purpose.`);
     }
     const report = await setUp({ agents: false });
-    if (!setUpForUs()) {
-      const failed = report.steps.findLast((s) => !s.ok);
-      throw new Error(`DotSwarm could not set itself up: ${failed?.detail ?? failed?.label ?? 'unknown reason'}. The next swarm tries again.`);
+    if (report.error) {
+      throw Object.assign(new Error(`DotSwarm could not set itself up: ${report.error.message.slice(0, 2000)}. The next swarm tries again.`), { code: report.error.code });
     }
     return `DotSwarm set itself up for release ${VERSION} first; that happens once per release.`;
   });
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(notReady('DotSwarm is still setting itself up, which goes on in the background. Nothing was started; make the same call again in a few minutes.')), answerWithinMs);
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The key is the one thing only the user can add, so this also makes the folder its file goes in. */
+export function requireKey() {
+  if (deepseekKeySource()) return;
+  fs.mkdirSync(path.dirname(keyFile()), { recursive: true });
+  throw new Error(`No DEEPSEEK_API_KEY found in the environment or in ${keyFile()}. Ask the user to put DEEPSEEK_API_KEY=... in that file, then retry; the rest of the setup runs by itself.`);
 }
 
 /** Read-only health report. `agents: false` leaves the Codex subagents out, for a host that has its own. */

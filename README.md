@@ -150,7 +150,7 @@ codex plugin marketplace upgrade dotswarm
 codex plugin add dotswarm@dotswarm
 ```
 
-Then start a new Codex session; open sessions keep the old version. The first swarm brings the DeepSeek Harness and the swarm profile up to date by itself, once per release. It waits when another session is already doing that, does not replace the harness while a swarm is running on the old one, and a session that still runs an older release does not undo it. Release 1.14.0 moves to a harness that needs Node 24.22.3 or a newer 24.x, or Node 26.13.1 or newer; if `swarm_doctor` reports an unsupported Node, update Node first. In the desktop app, remove the DotSwarm marketplace under **Plugins** and add it again. `codex plugin list` shows the installed version; compare it with the [latest release](https://github.com/Druidia-Bot/DotSwarm/releases).
+Then start a new Codex session; open sessions keep the old version. The first swarm brings the DeepSeek Harness and the swarm profile up to date by itself, once per release. It waits when another session is already doing that, and does not replace the harness while a swarm is running on the old one. Close sessions that were open before the update: from 1.14.0 on an older session leaves a newer setup alone, but a 1.13 one may put its own harness back. Release 1.14.0 moves to a harness that needs Node 24.22.3 or a newer 24.x, or Node 26.13.1 or newer; if `swarm_doctor` reports an unsupported Node, update Node first. In the desktop app, remove the DotSwarm marketplace under **Plugins** and add it again. `codex plugin list` shows the installed version; compare it with the [latest release](https://github.com/Druidia-Bot/DotSwarm/releases).
 
 ## What the coordinator gets
 

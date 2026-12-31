@@ -1,15 +1,14 @@
-// Limits shared by every DotSwarm server process on this machine, kept as small files under
-// <data dir>/control: the halt switch, one slot per open runtime, and the provider hold.
+// What every DotSwarm server process on this machine shares, kept as small files under
+// <data dir>/control: the halt switch, one slot per open runtime, the provider hold, and setup.
 // One coordinator session is one server process; several sessions must still add up to one budget.
 import fs from 'node:fs';
 import path from 'node:path';
 import { controlDir, maxSwarms } from './config.mjs';
 import { readJson, withLock, writeJsonAtomic } from './lock.mjs';
 
-const SLOT_STALE_MS = 120_000;
+// A slot or a setup claim whose holder has not renewed it for this long was left by a dead process.
+const STALE_MS = 120_000;
 const SETUP_HEARTBEAT_MS = 20_000;
-// Longer than the npm install a setup may be waiting for.
-const SETUP_WAIT_MS = 16 * 60_000;
 // A rate limit holds new work for 20 seconds, doubling each time it recurs, to 160 at most.
 const RATE_HOLD_MS = 20_000;
 // An empty balance holds it for 10 minutes, then 20, then 30: someone has to top the account up.
@@ -61,12 +60,14 @@ export function clearHalt() {
 // process that happened to have the same pid.
 const mine = new Set();
 
-function slotLive(id, now) {
-  const slot = readJson(path.join(slotsDir(), `${id}.json`));
-  if (!slot) return false;
-  if (slot.pid === process.pid) return mine.has(id);
-  return now - Date.parse(slot.heartbeatAt) < SLOT_STALE_MS && pidAlive(slot.pid);
+/** Whether a { pid, heartbeatAt } record still has its holder. `heldHere` answers for our own pid, which may be a reused one. */
+function holderAlive(record, heldHere, now = Date.now()) {
+  if (!record) return false;
+  if (record.pid === process.pid) return heldHere;
+  return now - Date.parse(record.heartbeatAt) < STALE_MS && pidAlive(record.pid);
 }
+
+const slotLive = (id, now) => holderAlive(readJson(path.join(slotsDir(), `${id}.json`)), mine.has(id), now);
 
 /** Ids of the swarms whose runtime is open right now, in any server process. Clears what dead ones left. */
 export function liveSlots(now = Date.now()) {
@@ -122,12 +123,6 @@ export function releaseSlot(id) {
 const setupFile = () => path.join(controlDir(), 'setup.json');
 let settingUp = false;
 
-function claimLive(claim, now = Date.now()) {
-  if (!claim) return false;
-  if (claim.pid === process.pid) return settingUp;
-  return now - Date.parse(claim.heartbeatAt) < SLOT_STALE_MS && pidAlive(claim.pid);
-}
-
 function updateSetup(change) {
   fs.mkdirSync(controlDir(), { recursive: true });
   return withLock(setupFile(), () => {
@@ -137,23 +132,21 @@ function updateSetup(change) {
   }, { strict: true });
 }
 
-/** The release that last finished setting this computer up, and whether a setup is under way. */
+/** The release that last set this computer up, whether it finished, and whether a setup is under way. */
 export function readSetup() {
   const saved = readJson(setupFile(), {});
-  return { release: saved.release ?? null, busy: claimLive(saved.claim) };
+  return { release: saved.release ?? null, complete: Boolean(saved.complete), busy: holderAlive(saved.claim, settingUp) };
 }
 
-/** Record the release whose setup is complete, or null while it is being changed. */
-export function setSetupRelease(release) {
-  updateSetup((saved) => ({ ...saved, release }));
+/** Record which release is changing the setup, before it starts and once it is complete. */
+export function recordSetup(release, complete) {
+  updateSetup((saved) => ({ ...saved, release, complete }));
 }
 
-/** Run fn as the only setup on this computer, after any other one has finished. */
+/** Run fn as the only setup on this computer, after any other one has finished or died. */
 export async function withSetup(fn) {
   const claim = () => ({ pid: process.pid, heartbeatAt: iso(Date.now()) });
-  const deadline = Date.now() + SETUP_WAIT_MS;
-  while (!updateSetup((saved) => (claimLive(saved.claim) ? null : { ...saved, claim: claim() }))) {
-    if (Date.now() > deadline) throw new Error('another session is still setting DotSwarm up; try again when it has finished');
+  while (!updateSetup((saved) => (holderAlive(saved.claim, settingUp) ? null : { ...saved, claim: claim() }))) {
     await new Promise((resolve) => { setTimeout(resolve, 500); });
   }
   settingUp = true;

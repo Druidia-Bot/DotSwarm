@@ -4,7 +4,7 @@
 // SWARM_FINDINGS_FILE. Tools appear to the models as mcp__findings__record_finding
 // and mcp__findings__list_findings.
 import { VERSION } from './config.mjs';
-import { Findings, FINDING_TYPES, MEMBER_FINDING_TYPES } from './findings.mjs';
+import { Findings, FINDING_TYPES, MEMBER_FINDING_TYPES, SERVER_AUTHORS } from './findings.mjs';
 import { serveStdio } from './mcp.mjs';
 
 const file = process.env.SWARM_FINDINGS_FILE;
@@ -13,8 +13,8 @@ if (!file) {
   process.exit(2);
 }
 const findings = new Findings(file);
-// Entries under these names come from the server process, and the Lead treats them as such.
-const RESERVED_AUTHORS = ['coordinator', 'runtime', 'dotbot'];
+// The Lead takes an entry under one of these names as coming from the server process.
+const RESERVED_AUTHORS = ['coordinator', ...SERVER_AUTHORS];
 
 const TOOLS = [
   {

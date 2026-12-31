@@ -276,13 +276,15 @@ export class QueueRunner extends EventEmitter {
     this.#startSwarm(job, data).then((swarm) => {
       if (this.#disposed) return void swarm.stop({ removeWorktree: Boolean(run.removeWorktree) }).catch(() => {});
       run.swarm = swarm;
+      this.lastError = null;
       swarm.state.on('change', this.kick);
       this.emit('change');
       this.kick();
     }, (error) => {
       this.running.delete(job.id);
-      // No free slot, or a halt: nothing was tried, so the job keeps its attempt and waits.
-      const waiting = error.code === 'SLOTS_FULL' || error.code === 'HALTED';
+      // No free slot, a halt, or a computer another release is using: nothing was tried, so the job keeps its attempt and waits.
+      const waiting = ['SLOTS_FULL', 'HALTED', 'NOT_SET_UP'].includes(error.code);
+      if (error.code === 'NOT_SET_UP') this.lastError = error.message;
       if (waiting) this.#slotWaitUntil = Date.now() + SLOT_WAIT_MS;
       try {
         this.queue.release(job.id, this.owner, { error: error.message, refund: waiting, delayMs: waiting ? SLOT_WAIT_MS : this.#retryDelayMs * job.attempts });

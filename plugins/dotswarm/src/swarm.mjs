@@ -9,7 +9,7 @@ import { acquireSlot, noteProviderTrouble, pidAlive, readHalt, releaseSlot, rene
 import { changedFiles, classifyFiles, ledgerDigest, referencedIds, renderHandoff } from './digest.mjs';
 import { parseSkillRequests } from './dotbot.mjs';
 import { DshClient } from './dsh-client.mjs';
-import { Findings } from './findings.mjs';
+import { Findings, SERVER_AUTHORS } from './findings.mjs';
 import { readJson, writeJsonAtomic } from './lock.mjs';
 import { briefInReport, buildLeadPrompt, buildPeerPrompt, buildReattachPrompt, buildSteerPrompt, parseReport } from './prompt.mjs';
 import { invalidateReview, recordInterruption, recordResult } from './outcomes.mjs';
@@ -143,7 +143,7 @@ function swarmPatch({ findingsFile, swarmId }) {
 const countBy = (rows, key) => rows.reduce((acc, r) => ({ ...acc, [key(r)]: (acc[key(r)] ?? 0) + 1 }), {});
 
 // Names a ledger entry from outside the team may not sign with.
-const RESERVED_AUTHORS = ['lead', 'runtime', 'dotbot'];
+const RESERVED_AUTHORS = ['lead', ...SERVER_AUTHORS];
 const WARNING_BURST = 3;
 const TOOL_ERROR_BURST = 3;
 const ATTENTION_POLL_MS = 3000;

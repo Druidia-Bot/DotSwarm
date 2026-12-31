@@ -1,9 +1,7 @@
 #!/usr/bin/env node
 // The MCP server the coordinator (the model running the Codex session) talks to.
 // A small set of tools; everything below them is the DeepSeek Harness Agent Teams runtime.
-import fs from 'node:fs';
-import path from 'node:path';
-import { DEFAULTS, LIMITS, NODE_NEEDED, VERSION, deepseekKeySource, keyFile, maxSwarms, nodeSupported } from './config.mjs';
+import { DEFAULTS, LIMITS, NODE_NEEDED, VERSION,  maxSwarms, nodeSupported } from './config.mjs';
 import { clearHalt, clearProviderHold, liveSlots, providerHold, readHalt } from './control.mjs';
 import { agentName, kinds, plan, specialists } from './planning.mjs';
 import { dispatch } from './hybrid.mjs';
@@ -11,7 +9,7 @@ import { MEMBER_FINDING_TYPES } from './findings.mjs';
 import { review, reasons } from './outcomes.mjs';
 import { QueueManager } from './queue-runner.mjs';
 import { serveStdio } from './mcp.mjs';
-import { ensureSetup, runDoctor, runSetup } from './setup.mjs';
+import { ensureSetup, requireKey, runDoctor, runSetup } from './setup.mjs';
 import { installAgents } from './agents.mjs';
 import { SwarmManager } from './swarm.mjs';
 import { DOTBOT_LIMITS, connectDotbot } from './dotbot.mjs';
@@ -425,10 +423,7 @@ async function waitUntilIdle(swarm, waitMs) {
  */
 async function requireRuntime({ key = true } = {}) {
   requireNode();
-  if (key && !deepseekKeySource()) {
-    fs.mkdirSync(path.dirname(keyFile()), { recursive: true });
-    throw new Error(`No DEEPSEEK_API_KEY found in the environment or in ${keyFile()}. Ask the user to put DEEPSEEK_API_KEY=... in that file, then retry; the rest of the setup runs by itself.`);
-  }
+  if (key) requireKey();
   const setup = await ensureSetup();
   return setup ? { setup } : {};
 }
