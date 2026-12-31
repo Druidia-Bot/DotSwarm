@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ROOT } from './config.mjs';
+import { ROOT, toPosix } from './config.mjs';
 
 export const DOTBOT_LIMITS = Object.freeze({
   connectMs: 3000,
@@ -70,7 +70,7 @@ export async function connectDotbot({ env = process.env, importModule = (url) =>
   }
 }
 
-/** The operations DotSwarm uses, over an already-configured DotBot client. Exported for tests. */
+/** The operations DotSwarm uses, over an already-configured DotBot client. */
 export function createDotbot({ client, api, keys, capabilities, baseUrl, limits = {} }) {
   const limit = { ...DOTBOT_LIMITS, ...limits };
   return {
@@ -146,4 +146,52 @@ export function parseSkillRequests(value) {
     if (contentHash && !/^[0-9a-f]{64}$/.test(contentHash)) throw new Error(`content_hash for ${id} must be a SHA-256 hex digest`);
     return { id, ...(contentHash ? { contentHash } : {}), ...(item.work_unit ? { unit: String(item.work_unit).trim().slice(0, 300) } : {}) };
   });
+}
+
+/**
+ * Load the skills the coordinator assigned into `dir` through DotBot, verified
+ * before anything is written, and record each id and content hash in the ledger. On resume a
+ * skill is fetched again by content hash; if that fails, the previous swarm's verified copy is
+ * reused when it is still on disk. Anything else that fails is noted and the work proceeds
+ * without that skill.
+ */
+export async function loadAssigned(dotbot, requests, { dir, swarmId, findings }) {
+  let outcome;
+  if (dotbot) {
+    try {
+      outcome = await dotbot.loadSkills(requests, { dir, idempotencyPrefix: `dotswarm:${swarmId}` });
+    } catch (error) {
+      outcome = { loaded: [], failed: requests.map((r) => ({ id: r.id, unit: r.unit ?? null, reason: error.message })) };
+    }
+  } else {
+    outcome = { loaded: [], failed: requests.map((r) => ({ id: r.id, unit: r.unit ?? null, reason: 'DotBot is not configured' })) };
+  }
+  const failed = [];
+  for (const miss of outcome.failed) {
+    // The same skill may serve several work units; match the unit too so each keeps its own.
+    const request = requests.find((r) => r.id === miss.id && (r.unit ?? null) === (miss.unit ?? null))
+      ?? requests.find((r) => r.id === miss.id);
+    const previous = request?.previous;
+    if (previous?.path && fs.existsSync(path.join(previous.path, 'SKILL.md'))) {
+      outcome.loaded.push({
+        id: miss.id, version: previous.version ?? null, contentHash: request.contentHash, keyId: previous.keyId ?? null,
+        path: previous.path, unit: request.unit ?? null, idempotencyKey: request.idempotencyKey, reused: true,
+      });
+    } else {
+      failed.push(miss);
+    }
+  }
+  for (const s of outcome.loaded) {
+    findings.append({
+      author: 'dotbot', type: 'decision', scope: 'skills',
+      message: `Skill ${s.id}${s.version ? ` v${s.version}` : ''} (content hash ${s.contentHash}) ${s.reused ? 're-used from the previous swarm' : 'loaded and verified'} at ${toPosix(s.path)}${s.unit ? ` for work unit: ${s.unit}` : ''}. Whoever works on that unit reads its SKILL.md first.`,
+    });
+  }
+  for (const f of failed) {
+    findings.append({
+      author: 'dotbot', type: 'discovery', scope: 'skills',
+      message: `Skill ${f.id} was not loaded (${f.reason}); ${f.unit ? `work unit "${f.unit}" proceeds` : 'the work proceeds'} without it.`,
+    });
+  }
+  return { loaded: outcome.loaded, failed };
 }

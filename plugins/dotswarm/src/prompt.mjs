@@ -24,18 +24,6 @@ function bullet(items) {
 }
 
 /**
- * @param {object} spec
- * @param {string} spec.swarmId
- * @param {string} spec.objective
- * @param {string} [spec.plan]
- * @param {string[]} [spec.acceptanceCriteria]
- * @param {string} [spec.context]
- * @param {number} spec.maxAgents
- * @param {string[]} [spec.roles]
- * @param {string} spec.workspace
- * @param {boolean} [spec.isolated]
- */
-/**
  * Section handed to a new Lead when the runtime cannot reattach to the old session.
  * @param {object} resume
  * @param {string} resume.fromSwarmId
@@ -112,6 +100,11 @@ export function buildDesignSection({ screensDir }) {
 - Report the final paths and any gaps in Verification.`;
 }
 
+/** Whether a brief comes back as text for the server to save: a sandboxed team cannot write to the swarm directory. */
+export function briefInReport(spec) {
+  return spec.mode === 'brief' && ['read-only', 'workspace-write'].includes(spec.permissionMode);
+}
+
 /** Rules for a swarm that reads so the coordinator does not have to. */
 export function buildBriefSection({ briefPath, briefWords, notesDir, inline = false }) {
   return `BRIEF MODE
@@ -122,7 +115,7 @@ ${inline ? '- This is a read-only assignment. Share notes by message. Put the co
 - Quote verbatim, never paraphrase: rules and requirements, statements from the owner or user, required or forbidden wording, legal and claim language, names, numbers, and dates. Paraphrase only background explanation.
 - Every quoted rule and fact carries its source as path:line. Mark each fact confirmed (stated by the owner or an authoritative source that matches) or candidate (anything else).
 - Do not make creative choices. Voice, design, structure, and architecture are the coordinator's decisions; report what the sources require, allow, and forbid, and the options they offer.
-- Structure the brief with these headings:
+- When the acceptance criteria say what the brief contains, follow them and add nothing else. Otherwise structure it with these headings:
   1. Task: what the coordinator must produce and how success is judged.
   2. Hard rules: verbatim, with sources.
   3. Facts: verbatim, with sources and confirmed or candidate.
@@ -188,11 +181,23 @@ This swarm is stopped at ${limits.join(' or ')}, whichever comes first. That is 
 
 function modeSection(spec) {
   if (spec.mode === 'refactor') return `${buildRefactorSection()}\n\n`;
-  if (spec.mode === 'brief') return `${buildBriefSection({ inline: Boolean(spec.parallel?.hybrid), briefPath: spec.briefPath ?? 'brief.md', briefWords: spec.briefWords ?? 12000, notesDir: spec.notesDir ?? 'notes' })}\n\n`;
+  if (spec.mode === 'brief') return `${buildBriefSection({ inline: briefInReport(spec), briefPath: spec.briefPath ?? 'brief.md', briefWords: spec.briefWords ?? 12000, notesDir: spec.notesDir ?? 'notes' })}\n\n`;
   if (spec.mode === 'verify') return `${buildVerifySection()}\n\n`;
   return '';
 }
 
+/**
+ * @param {object} spec
+ * @param {string} spec.swarmId
+ * @param {string} spec.objective
+ * @param {string} [spec.plan]
+ * @param {string[]} [spec.acceptanceCriteria]
+ * @param {string} [spec.context]
+ * @param {number} spec.maxAgents
+ * @param {string[]} [spec.roles]
+ * @param {string} spec.workspace
+ * @param {boolean} [spec.isolated]
+ */
 export function buildLeadPrompt(spec) {
   const criteria = spec.acceptanceCriteria?.length
     ? bullet(spec.acceptanceCriteria)
@@ -239,7 +244,7 @@ FINAL REPORT (end with exactly these headings, keep simple jobs to one line per 
 ## Summary
 What was done and whether the acceptance criteria are met.
 ## Changes
-${spec.mode === 'brief' && spec.parallel?.hybrid ? 'The full brief, with sources. Do not write files.' : 'Changed files and purpose. Omit routine coordination.'}
+${briefInReport(spec) ? 'The full brief, with sources. Do not write files.' : 'Changed files and purpose. Omit routine coordination.'}
 ## Verification
 Tie each criterion to an observed result and command or source. Identify independent checks and the version tested. Show diagnostic details only for failures. Say what was unverified.
 ## Unresolved

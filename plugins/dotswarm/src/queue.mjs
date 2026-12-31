@@ -17,7 +17,7 @@ const iso = (ms) => new Date(ms).toISOString();
 
 function newQueueId() {
   const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '').slice(2);
-  return `q-${stamp}-${randomBytes(2).toString('hex')}`;
+  return `q-${stamp}-${randomBytes(4).toString('hex')}`;
 }
 
 /** Whether the process recorded as driving a queue is still doing so. */
@@ -88,6 +88,16 @@ export class JobQueue {
       job.state = 'pending';
       if (delayMs > 0) job.notBefore = iso(now + delayMs);
     }
+    return job.state;
+  }
+
+  /** A job someone called off: an outcome the coordinator should see, like a failure. */
+  #cancel(data, job, error, now = Date.now()) {
+    delete job.lease;
+    job.state = 'cancelled';
+    job.lastError = String(error).slice(0, ERROR_CAP);
+    job.seq = ++data.seq;
+    job.endedAt = iso(now);
     return job.state;
   }
 
@@ -185,15 +195,7 @@ export class JobQueue {
       const job = data.jobs.find((j) => j.id === jobId);
       if (!job || job.state !== 'leased' || job.lease.owner !== owner) return null;
       if (options.tokens) addTokens(job, options.tokens);
-      if (options.cancel) {
-        // A running job that was cancelled is an outcome the coordinator should see, like a failure.
-        delete job.lease;
-        job.state = 'cancelled';
-        job.lastError = String(options.error ?? 'cancelled').slice(0, ERROR_CAP);
-        job.seq = ++data.seq;
-        job.endedAt = iso(options.now ?? Date.now());
-        return job.state;
-      }
+      if (options.cancel) return this.#cancel(data, job, options.error ?? 'cancelled', options.now);
       return this.#requeue(data, job, options);
     });
   }
@@ -266,12 +268,10 @@ export class JobQueue {
       data.driver = null;
       const running = [];
       for (const job of data.jobs) {
-        if (job.state === 'pending') { job.state = 'cancelled'; job.lastError = 'the queue was stopped before this job started'; }
+        if (job.state === 'pending') this.#cancel(data, job, 'the queue was stopped before this job started');
         else if (job.state === 'leased') {
           running.push({ id: job.id, owner: job.lease.owner });
-          delete job.lease;
-          job.state = 'cancelled';
-          job.lastError = 'the queue was stopped while this job was running';
+          this.#cancel(data, job, 'the queue was stopped while this job was running');
         }
       }
       return running;

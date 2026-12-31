@@ -100,6 +100,13 @@ test('brief and verify swarms get their own rules', () => {
   assert.match(brief, /Quote verbatim/);
   assert.match(brief, /web search, which costs nothing extra/);
   assert.doesNotMatch(brief, /QUALITY BAR/);
+  assert.match(brief, /When the acceptance criteria say what the brief contains, follow them/);
+  // A sandboxed team cannot write to the swarm directory, so its brief comes back in the report.
+  for (const permissionMode of ['read-only', 'workspace-write']) {
+    const inline = buildLeadPrompt({ swarmId: 'sw-b', objective: 'Brief', maxAgents: 1, workspace: '/w', mode: 'brief', briefPath: '/d/brief.md', permissionMode });
+    assert.match(inline, /Put the complete brief under Changes/);
+    assert.doesNotMatch(inline, /\/d\/brief\.md/);
+  }
 
   const verify = buildLeadPrompt({ swarmId: 'sw-v', objective: 'Verify the site', maxAgents: 3, workspace: '/w', mode: 'verify' });
   assert.match(verify, /VERIFY MODE/);

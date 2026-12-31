@@ -74,6 +74,8 @@ test('the Codex plugin launcher starts the MCP server, installs the subagents, a
   assert.match(await refused('swarm_queue_add', { jobs: [{ objective: 'x' }] }), /workspace is required when creating a queue/);
   assert.match(await refused('swarm_queue_merge', { queue_id: 'q-nope', jobs: 'j-001' }), /jobs must be an array of job ids/);
   assert.match(await refused('swarm_queue_merge', { queue_id: 'q-nope', redo_conflicts: 'false' }), /redo_conflicts must be a boolean/);
+  assert.match(await refused('swarm_stop', { swarm_id: 'sw-nope', remove_worktree: 'false' }), /^remove_worktree must be a boolean$/);
+  assert.match(await refused('swarm_start', { objective: 'x', workspace: dataHome, permission_mode: 'read_only' }), /^permission_mode must be one of danger-full-access, workspace-write, read-only$/);
   assert.match(await refused('swarm_resume', { swarm_id: 'sw-nope', token_budget: 'lots' }), /token_budget must be a non-negative integer/);
   assert.equal(tools.find((tool) => tool.name === 'swarm_queue_merge').inputSchema.properties.three_way, undefined);
   const unknown = await client.callTool({ name: 'swarm_queue_status', arguments: { queue_id: 'q-nope' } });
@@ -82,7 +84,7 @@ test('the Codex plugin launcher starts the MCP server, installs the subagents, a
 
   // Starting the server is enough to get the subagents; swarm_setup is only for the DeepSeek side.
   assert.deepEqual(fs.readdirSync(path.join(codexHome, 'agents')).sort(),
-    ['dotswarm-designer.toml', 'dotswarm-imager.toml', 'dotswarm-reviewer.toml', 'dotswarm-writer.toml']);
+    ['builder', 'designer', 'imager', 'judge', 'reviewer', 'writer'].map((name) => `dotswarm-${name}.toml`));
 });
 
 test('with a DotBot client and key the coordinator gets skill search and a skills argument', async () => {
@@ -114,6 +116,39 @@ test('with a DotBot client and key the coordinator gets skill search and a skill
   } finally {
     await client.close();
   }
+});
+
+test('the first swarm of a release sets the computer up by itself, and a missing key is asked for first', async (t) => {
+  const dataHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-server-profile-'));
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(ROOT, 'server.mjs')],
+    env: {
+      ...process.env,
+      DOTSWARM_HOME: dataHome,
+      CODEX_HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-server-profile-home-')),
+      DOTSWARM_DSH_BIN: fileURLToPath(new URL('./fixtures/fake-dsh.mjs', import.meta.url)),
+      DEEPSEEK_API_KEY: '',
+      DOTSWARM_DOTBOT_CLIENT: '',
+      DOTBOT_API_KEY: '',
+    },
+  });
+  const client = new Client({ name: 'test', version: '0' });
+  await client.connect(transport);
+  t.after(() => client.close());
+  const start = () => client.callTool({ name: 'swarm_start', arguments: { objective: 'x', workspace: dataHome } });
+  const refused = await start();
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, /^No DEEPSEEK_API_KEY found/);
+  const profile = path.join(dataHome, 'dsh-home', 'profiles', 'swarm', 'cordis.patch.yml');
+  assert.equal(fs.existsSync(profile), false);
+  fs.writeFileSync(path.join(dataHome, 'dsh-home', '.env'), 'DEEPSEEK_API_KEY=not-a-real-key\n');
+  const first = JSON.parse((await start()).content[0].text);
+  assert.match(first.setup, /set itself up for release/);
+  assert.ok(fs.existsSync(profile));
+  const second = JSON.parse((await start()).content[0].text);
+  assert.equal(second.setup, undefined, 'once per release');
+  for (const { swarmId } of [first, second]) await client.callTool({ name: 'swarm_stop', arguments: { swarm_id: swarmId } });
 });
 
 test('a host that loads plugin agents itself gets no Codex agents and is told which subagents it has', async () => {
@@ -150,8 +185,8 @@ test('a host that loads plugin agents itself gets no Codex agents and is told wh
   } finally {
     await client.close();
   }
-  // The same reviewer, designer and writer ship as plugin agents for this host.
-  for (const name of ['dotswarm-designer', 'dotswarm-reviewer', 'dotswarm-writer']) {
+  // The same agents, without the imager, ship as plugin agents for this host.
+  for (const name of ['dotswarm-builder', 'dotswarm-designer', 'dotswarm-judge', 'dotswarm-reviewer', 'dotswarm-writer']) {
     const text = fs.readFileSync(path.join(ROOT, 'agents', `${name}.md`), 'utf8');
     assert.ok(text.replace(/\r\n/g, '\n').startsWith(`---\nname: ${name}\ndescription: "`), 'front matter names the agent and quotes its description');
     assert.match(text, /^model: [a-z]+$/m);
@@ -159,8 +194,23 @@ test('a host that loads plugin agents itself gets no Codex agents and is told wh
 });
 
 test('the skill front matter is valid YAML for every host', () => {
-  const text = fs.readFileSync(path.join(ROOT, 'skills', 'swarm', 'SKILL.md'), 'utf8');
-  const description = /^description: (.*)$/m.exec(text)[1].trim();
-  // An unquoted value containing ": " is a YAML error, and a host then drops the whole front matter.
-  assert.ok(description.startsWith('"') && description.endsWith('"') && !description.slice(1, -1).includes('"'));
+  const skills = fs.readdirSync(path.join(ROOT, 'skills'));
+  assert.deepEqual(skills.sort(), ['enhance', 'swarm']);
+  for (const skill of skills) {
+    const text = fs.readFileSync(path.join(ROOT, 'skills', skill, 'SKILL.md'), 'utf8');
+    assert.equal(/^name: (.*)$/m.exec(text)[1].trim(), skill);
+    const description = /^description: (.*)$/m.exec(text)[1].trim();
+    // An unquoted value containing ": " is a YAML error, and a host then drops the whole front matter.
+    assert.ok(description.startsWith('"') && description.endsWith('"') && !description.slice(1, -1).includes('"'));
+  }
+});
+
+test('the enhance skill names only agents and queue settings that exist', () => {
+  const text = fs.readFileSync(path.join(ROOT, 'skills', 'enhance', 'SKILL.md'), 'utf8');
+  for (const [, name] of text.matchAll(/(dotswarm-[a-z]+)/g)) assert.ok(fs.existsSync(path.join(ROOT, 'agents', `${name}.md`)), name);
+  const queue = /name: 'swarm_queue_add'[\s\S]*?name: 'swarm_queue_status'/.exec(fs.readFileSync(path.join(ROOT, 'src', 'server.mjs'), 'utf8'))[0];
+  for (const setting of ['mode', 'permission_mode', 'reasoning_effort', 'brief_words', 'concurrency', 'max_minutes', 'context', 'acceptance_criteria']) {
+    assert.ok(text.includes(`\`${setting}\``), setting);
+    assert.match(queue, new RegExp(`\\b${setting}: \\{`), setting);
+  }
 });

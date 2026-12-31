@@ -7,7 +7,7 @@ description: "Use DotSwarm for extensive reading, parallel work, bulk changes, i
 
 You are the coordinator. Keep all planning, scope, specialist routing, steering and acceptance with the strongest available session model. Do not hand off overall coordination to a Lead.
 
-For substantial work use `swarm_plan` with workspace and mode. Supply task ids, write_scopes, after dependencies, high_risk flags and specialist choices when useful. Review proposed groups, project trends and lessons as advice. Revise the plan yourself. Launch only the current group. Independent tasks with disjoint files can share a queue. Check and integrate each group before its dependents. If repeated attempts fail for the same reason, change the approach or escalate the specific blocker. For a small, clear change, make it directly and check the result. If the user asks for a swarm, use one even for a small job. Keep architecture, scope, creative choices and final judgment with you.
+For substantial work use `swarm_plan` with workspace and mode. Supply task ids, write_scopes, after dependencies, high_risk flags and specialist choices when useful. Review proposed groups, project trends and lessons as advice. Revise the plan yourself. Launch only the current group. Independent tasks with disjoint files can share a queue. Check and integrate each group before its dependents. If repeated attempts fail for the same reason, change the approach or escalate the specific blocker. For a small, clear change, make it directly and check the result. When the user wants existing code reviewed and improved as a whole, use the `enhance` skill. If the user asks for a swarm, use one even for a small job. Keep architecture, scope, creative choices and final judgment with you.
 
 Give every change a reason in the request or a concrete failure. Reuse the project's patterns. Prefer a direct edit or deletion to adding a layer. Keep required safeguards and project checks intact. Avoid speculative guards, fallback paths, abstractions, dependencies and validation scripts. Once the request is met and verified, stop.
 
@@ -83,7 +83,7 @@ Read the Lead's summary, verification, `openQuestions`, `ownerQuestions` and `le
 
 ## Specialist subagents
 
-Use your host's subagent tool to give a specialist the brief, relevant examples and exact files to produce. Hosts may namespace the agents as `dotswarm:<name>`. These agents return paths and a short summary. If one is missing, run `swarm_setup`.
+Use your host's subagent tool to give a specialist the brief, relevant examples and exact files to produce. Hosts may namespace the agents as `dotswarm:<name>`. These agents return paths and a short summary. If one is missing: on Codex, run `swarm_setup` and start a new session; on a host that loads the plugin's own agents, update or reinstall the plugin.
 
 - `dotswarm-designer` handles visual direction, brand, the first instance of a page type and judging screenshots.
 - `dotswarm-reviewer` checks a specific revision independently and returns evidence without editing or accepting it.
@@ -130,4 +130,4 @@ A swarm with phase `owned-elsewhere` is still running in another DotSwarm server
 
 ## Setup and failures
 
-The subagents need no DeepSeek key: when there is no key or the harness is missing, keep using the available native specialists, and tell the user that swarms need a key. When a tool says setup is needed, or the user asks whether DotSwarm is ready, call `swarm_doctor`. If the runtime is missing, call `swarm_setup`; it installs the pinned DeepSeek Harness into the user's DotSwarm data directory. If the key is missing, tell the user the key file path from the doctor result and ask them to put `DEEPSEEK_API_KEY=...` in it themselves. Never ask for the key in chat and never write it anywhere. A `failed` phase includes the runtime's stderr tail in `error`.
+The subagents need no DeepSeek key: when there is no key or the harness is missing, keep using the available native specialists, and tell the user that swarms need a key. DotSwarm sets itself up before the first swarm after an install or an update: it installs the pinned DeepSeek Harness into the user's DotSwarm data directory, which can take a few minutes, and the result then has a `setup` note. When it says another swarm is still using the old harness, wait for that swarm or ask before stopping it. When it says a newer release set the computer up, ask the user to start a new session. When the user asks whether DotSwarm is ready, call `swarm_doctor`. If the key is missing, tell the user the key file path from the doctor result and ask them to put `DEEPSEEK_API_KEY=...` in it themselves. Never ask for the key in chat and never write it anywhere. A `failed` phase includes the runtime's stderr tail in `error`.

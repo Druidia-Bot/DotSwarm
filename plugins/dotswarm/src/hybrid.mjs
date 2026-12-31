@@ -1,11 +1,11 @@
 // A host owns its own agent tool. This server only launches the provider work.
 import { agentName, classify, plan, scopes } from './planning.mjs';
 import { DEFAULTS } from './config.mjs';
-import { isGitRepoSync } from './swarm.mjs';
+import { isGitRepoSync } from './worktree.mjs';
 
 // Both the dry run and dispatch use exactly the same schedule. The caller supplies
 // only an approved, dependency-free group. Nothing automatically starts a later group.
-export function dispatch(input, { codex = true, queues, requireRuntime }) {
+export async function dispatch(input, { codex = true, queues, requireRuntime }) {
   const { workspace, tasks, mode = 'build' } = input;
   const { waves } = plan(input, codex);
   if (waves.length !== 1) throw new Error('Dispatch one ready wave only. Integrate prerequisites and separate overlapping writes.');
@@ -55,7 +55,7 @@ export function dispatch(input, { codex = true, queues, requireRuntime }) {
   }
   if (!jobs.length) return result;
   try {
-    requireRuntime();
+    Object.assign(result, await requireRuntime());
     if (jobs.some((j) => j.write_scopes.length) && !isGitRepoSync(workspace)) {
       throw new Error('Isolated edits require a git checkout. Use swarm_start for intentional in-place edits.');
     }

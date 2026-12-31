@@ -1,6 +1,6 @@
 {
   "name": "dotswarm",
-  "version": "1.13.0",
+  "version": "1.14.0",
   "description": "Give your AI a workforce. Your session coordinates local teams, checks evidence and decides which changes to accept.",
   "author": {
     "name": "Druidia Bot",
@@ -21,8 +21,8 @@
     "websiteURL": "https://github.com/Druidia-Bot/DotSwarm",
     "defaultPrompt": [
       "Plan this task, then run it with the swarm and review the result.",
-      "Check that DotSwarm is set up and ready.",
-      "Resume the detached swarm and finish the remaining work."
+      "Enhance this codebase: review it, judge the findings and build the fixes on a branch.",
+      "Check that DotSwarm is set up and ready."
     ]
   },
   "mcpServers": "./.codex-mcp.json"

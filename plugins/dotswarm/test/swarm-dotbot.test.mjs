@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 process.env.DOTSWARM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-dotbot-test-'));
-const { SwarmManager } = await import('../src/swarm.mjs');
+const { SwarmManager } = await import('../src/swarm-manager.mjs');
 const { DshClient } = await import('../src/dsh-client.mjs');
 const { connectDotbot } = await import('../src/dotbot.mjs');
 const here = path.dirname(fileURLToPath(import.meta.url));

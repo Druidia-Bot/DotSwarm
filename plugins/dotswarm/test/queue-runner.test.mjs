@@ -14,7 +14,7 @@ function acceptPatches(runner) {
     if (result?.patch) review({ swarm_id: result.swarmId, stage: 'accepted', revision: result.revision, evidence: 'Fixture verified', resolution: 'Fixture findings checked' });
   }
 }
-const { SwarmManager } = await import('../src/swarm.mjs');
+const { SwarmManager } = await import('../src/swarm-manager.mjs');
 const { DshClient } = await import('../src/dsh-client.mjs');
 const { QueueManager, QueueRunner, normalizeQueue } = await import('../src/queue-runner.mjs');
 const { JobQueue } = await import('../src/queue.mjs');
@@ -179,7 +179,7 @@ test('a job whose swarm dies is put back and continued in its worktree; one that
   while (failing.status().state !== 'drained') await failing.waitForAttention(30_000, { sinceSeq: failing.status().latestSeq });
   const status = failing.status({ sinceSeq: 0 });
   assert.deepEqual(status.counts, { pending: 0, running: 0, done: 0, failed: 2, cancelled: 0 });
-  assert.deepEqual(status.failedJobs, ['j-001', 'j-002']);
+  assert.deepEqual(status.finished.filter((r) => r.state === 'failed').map((r) => r.job).sort(), ['j-001', 'j-002']);
   assert.deepEqual([status.finished[0].state, status.finished[0].attempts], ['failed', 2]);
   assert.match(status.finished[0].error, /boot failure/);
   assert.deepEqual(control.liveSlots(), []);
@@ -199,7 +199,7 @@ test('a Lead that stops without its report is sent back to finish, and a job ove
   assert.equal(tight.queue.read().settings.tokenBudget, 500);
   assert.equal(await tight.waitForAttention(30_000, { sinceSeq: 0 }), 'job-failed', 'a queue whose last job failed says so before it says drained');
   assert.equal(await tight.waitForAttention(30_000, { sinceSeq: tight.status().latestSeq }), 'drained');
-  assert.deepEqual(tight.status().failedJobs, ['j-001']);
+  assert.deepEqual(tight.status().finished.filter((r) => r.state === 'failed').map((r) => r.job), ['j-001']);
   const failed = job(tight, 'j-001');
   assert.deepEqual([failed.state, failed.attempts], ['failed', 1]);
   assert.match(failed.lastError, /token budget reached: 1,000 of 500 tokens/);
@@ -227,6 +227,15 @@ test('an empty balance pauses the queue instead of burning its jobs\' attempts',
   await new Promise((resolve) => setTimeout(resolve, 300));
   assert.equal(runner.running.size, 0, 'nothing starts while the hold is on');
   assert.equal((await runner.stop()).counts.cancelled, 3);
+  assert.deepEqual(runner.status({ sinceSeq: 0 }).finished.map((r) => [r.job, r.state]), [['j-001', 'cancelled'], ['j-002', 'cancelled'], ['j-003', 'cancelled']]);
+});
+
+test('a queue wait returns at once while a member of a running job is stopped on a question', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
+  const { queues } = fleet(t, () => 'ask');
+  const { runner } = queues.create({ workspace, jobs: [{ objective: 'x' }] });
+  assert.ok(await until(() => runner.status().questions.length === 2), 'both questions are open before the wait starts');
+  assert.equal(await runner.waitForAttention(300), 'question');
 });
 
 test('a rate limit one swarm reports slows every queue down', async (t) => {
@@ -423,7 +432,10 @@ test('queue settings are validated and capped', () => {
   assert.deepEqual([normalizeQueue({ workspace, token_budget: 0, max_minutes: 0 }).settings.tokenBudget, normalizeQueue({ workspace, max_minutes: 0 }).settings.maxMinutes], [0, 0]);
   assert.equal(normalizeQueue({ workspace, concurrency: 500 }).concurrency, 8, 'no more at once than the machine allows');
   assert.equal(normalizeQueue({ workspace, max_attempts: 99 }).maxAttempts, 5);
-  assert.equal(normalizeQueue({ workspace, mode: 'nonsense' }).settings.mode, 'build');
+  assert.throws(() => normalizeQueue({ workspace, mode: 'nonsense' }), /mode must be one of/);
+  assert.throws(() => normalizeQueue({ workspace, permission_mode: 'bogus' }), /permission_mode must be one of/);
+  assert.throws(() => normalizeQueue({}), /workspace is required/);
+  assert.throws(() => normalizeQueue({ workspace: 'relative/dir' }), /workspace is required/);
   assert.throws(() => normalizeQueue({ workspace: path.join(os.tmpdir(), `nope-${Date.now()}`) }), /does not exist/);
   const queues = new QueueManager(new SwarmManager());
   assert.throws(() => queues.create({ workspace, jobs: [] }), /jobs is required/);
@@ -602,7 +614,7 @@ test('hybrid dispatch isolates the approved edits and keeps specialist context o
     { id: 'cleanup', kind: 'refactor', objective: 'FAKE_WRITE lib.js new', write_scopes: ['lib.js'] },
   ];
   const options = { queues, codex: false, requireRuntime() {} };
-  const batch = dispatch({ workspace: dir, tasks, concurrency: 2, token_budget: 1000000, max_minutes: 4 }, options);
+  const batch = await dispatch({ workspace: dir, tasks, concurrency: 2, token_budget: 1000000, max_minutes: 4 }, options);
   assert.deepEqual(batch.launched, [{ id: 'logic', job: 'j-001' }, { id: 'cleanup', job: 'j-002' }]);
   assert.equal(batch.host[0].agent, 'dotswarm:dotswarm-writer');
   assert.match(batch.host[0].assignment, /private style guide/);
@@ -633,12 +645,26 @@ test('hybrid dispatch isolates the approved edits and keeps specialist context o
   await runner.stop({ removeWorktrees: 'all' });
 });
 
+test('read-only brief jobs return their brief for the server to save, within the word budget of the queue', async (t) => {
+  const { queues, swarms } = fleet(t);
+  const { dir: workspace } = tempGitRepo();
+  const { runner } = queues.create({ workspace, mode: 'brief', permission_mode: 'read-only', brief_words: 4000, jobs: [{ objective: 'Review the code' }] });
+  assert.equal(await runner.waitForAttention(30000), 'drained');
+  const [job] = runner.queue.read().jobs;
+  const swarm = swarms.get(job.result.swarmId);
+  assert.equal(swarm.spec.briefWords, 4000);
+  assert.match(read(swarm.dir, 'lead-prompt.md'), /at most 4000 words/);
+  assert.ok(job.result.brief.endsWith('/brief.md'));
+  assert.equal(read(swarm.dir, 'brief.md'), '### Findings\nVerified from README.md:1.\n');
+  await runner.stop();
+});
+
 test('hybrid verification and briefs run read-only alongside a native review', async (t) => {
   const { dispatch } = await import('../src/hybrid.mjs');
   const { queues, swarms } = fleet(t);
   const { dir: workspace } = tempGitRepo();
   fs.writeFileSync(path.join(workspace, 'existing.txt'), 'user edit');
-  const batch = dispatch({ workspace, tasks: [
+  const batch = await dispatch({ workspace, tasks: [
     { id: 'qa', kind: 'verify', objective: 'Inspect the project', read_only: true },
     { id: 'brief', kind: 'brief', objective: 'Read the sources' },
     { id: 'judge', kind: 'review', objective: 'Independent review' },

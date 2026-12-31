@@ -33,6 +33,25 @@ The tool starts one durable queue for DeepSeek jobs and returns a task-to-job ma
 
 Dispatch accepts one ready group at a time. It rejects unresolved dependencies and overlapping writes. Supply verified outputs to later groups as context and remove satisfied dependencies. Edits sent to the provider queue need explicit scopes and a Git checkout; native specialist assignments are carried out directly by the host. Use `verify` with `read_only: true` for inspection. Hybrid briefs run read-only and the server saves the returned text in the swarm directory. For sensitive native assignments, the coordinator follows the returned independent review instructions before integration. The coordinator uses `swarm_review` for provider jobs. High-risk provider jobs require `independent_evidence` before verification or acceptance. The tool records the coordinator's account of the check. It cannot authenticate who performed it.
 
+## Enhance: review and improve existing code
+
+Say “enhance this codebase”, or pick the `enhance` skill (`/dotswarm:enhance` in Claude Code). One request runs the whole process:
+
+| Step | Who | What happens |
+|---|---|---|
+| 1. Prepare | your session | collects the vision, settled decisions, earlier records and check results, and creates the branch `enhance/<date>` |
+| 2. Review | up to 12 DeepSeek reviewers, one angle each | every finding needs an exact line, a concrete failure and the smallest good fix |
+| 3. Judge | `dotswarm-judge` | checks the findings against the code and your vision, and sorts them into build now, roadmap, your decision or rejected |
+| 4. Build | `dotswarm-builder` | builds only what was accepted, checking and committing one packet at a time |
+| 5. Final review | a new `dotswarm-judge` | asks whether the result is correct, good code, ready for growth and true to the vision; problems and new drift go back to the builder once |
+| 6. Finish | your session | reruns the checks and gives you the result, with your decisions as one numbered list |
+
+The judge runs on the maker's top model and the builder on the next one down: Fable and Opus in Claude Code, `gpt-6.3-astra` and `gpt-6.2-sol` in Codex. The volume of reading goes to DeepSeek.
+
+The final review is there to keep the code from turning to spaghetti over many runs. It reads the changed files as a whole, not only the diff, and looks for a second way of doing the same job, logic in the wrong place and special cases piling up. Each run also saves a short map of the code: which part owns what, and the one accepted way to do each recurring job. The next run is measured against it.
+
+Add a folder or feature to focus the run. Say “quick” for about five reviewers, “review only” to stop after the judge, or “pause after judging” to approve the plan before anything is built. The verdicts are saved in the project (`docs/enhance/` unless it keeps such reports elsewhere), so a later run does not raise rejected ideas again. Enhance needs a git repository and a DeepSeek key. It never merges, pushes or deploys.
+
 ## From a plan to an accepted result
 
 For example, say “Update checkout and receipts in parallel, then verify a purchase across both. Have an independent reviewer try a failed payment.” The coordinator can call `swarm_plan` with an absolute workspace, mode and these tasks.
@@ -63,13 +82,13 @@ Each collected report and its decision are saved together in `review.json`. An i
 
 ## How it works
 
-DotSwarm lets the model running your session (the coordinator) delegate work to inexpensive DeepSeek Flash agents in the DeepSeek Harness (`dsh`). The coordinator can handle small changes directly or start a swarm to condense sources, implement a spec, verify a result, or work through an audit. Four Codex subagents handle specialist work, including independent checks by `dotswarm-reviewer`. Use `dotswarm-designer` for visual design, `dotswarm-imager` for image generation, and `dotswarm-writer` for persuasive prose.
+DotSwarm lets the model running your session (the coordinator) delegate work to inexpensive DeepSeek Flash agents in the DeepSeek Harness (`dsh`). The coordinator can handle small changes directly or start a swarm to condense sources, implement a spec, verify a result, or work through an audit. Codex subagents handle specialist work, including independent checks by `dotswarm-reviewer`. Use `dotswarm-designer` for visual design, `dotswarm-imager` for image generation, and `dotswarm-writer` for persuasive prose. The `enhance` skill uses `dotswarm-judge` and `dotswarm-builder`.
 
 The subagents are plain agents of the host, so DotSwarm is useful with or without a DeepSeek key: without one you get the subagents and the skill that routes work to them, and the swarm tools start working as soon as you add a key.
 
 ```
 Codex or Claude Code session = the coordinator
-  ├─ plugin: dotswarm  (skill + zero-dependency MCP server)
+  ├─ plugin: dotswarm  (swarm and enhance skills + zero-dependency MCP server)
   │    ├─ one dsh runtime per swarm   (profile "swarm" = dsh-base + sdk-app, Team mode on)
   │    │    ├─ Team Lead (Flash)       works solo or delegates, reviews, reports
   │    │    ├─ teammates (Flash)       optional, each with a specific assignment
@@ -81,12 +100,14 @@ Codex or Claude Code session = the coordinator
        ├─ dotswarm-designer  taste: direction, design systems, brand, first instances
        ├─ dotswarm-imager    generates images from a written specification on Codex
        ├─ dotswarm-reviewer  checks evidence and challenges assumptions
-       └─ dotswarm-writer    prose people read
+       ├─ dotswarm-writer    prose people read
+       ├─ dotswarm-judge     rules on findings and reviews the result, for enhance
+       └─ dotswarm-builder   builds the accepted plan, for enhance
 ```
 
 ## Install
 
-Requirements on the machine running Codex: Node.js 24.9 or newer (the DeepSeek Harness requires it), git, and npm. A DeepSeek API key is needed for the swarms; the subagents work without one.
+Requirements on the machine running Codex: Node.js 24.22.3 or a newer 24.x, or 26.13.1 or newer (the DeepSeek Harness requires it; Node 25 is refused), git, and npm. A DeepSeek API key is needed for the swarms; the subagents work without one.
 
 In the Codex desktop app: **Plugins > Add > Add a marketplace**, paste `https://github.com/Druidia-Bot/DotSwarm`, then install **DotSwarm**.
 
@@ -104,7 +125,7 @@ curl -fsSL https://raw.githubusercontent.com/Druidia-Bot/DotSwarm/main/install-c
 
 That is all the subagents need: they install themselves into `~/.codex/agents` the first time the plugin's server starts, and work with no key and no further setup.
 
-Swarms need the DeepSeek side. In a fresh Codex session, ask it to set DotSwarm up. The `swarm_setup` tool installs the pinned DeepSeek Harness into your local DotSwarm data directory (`%LOCALAPPDATA%\DotSwarm` on Windows, `~/.dotswarm` elsewhere; override with `DOTSWARM_HOME`) and checks for your key. Put your key in the file it names:
+Swarms need the DeepSeek side: a key, and npm on your `PATH`. The rest sets itself up. Before the first swarm, DotSwarm installs the pinned DeepSeek Harness into your local data directory (`%LOCALAPPDATA%\DotSwarm` on Windows, `~/.dotswarm` elsewhere; override with `DOTSWARM_HOME`), which can take a few minutes. To do that ahead of time, ask it to set DotSwarm up. Put your key in this file:
 
 ```
 <data dir>/dsh-home/.env
@@ -118,7 +139,7 @@ DEEPSEEK_API_KEY=...
 /plugin install dotswarm@dotswarm
 ```
 
-To update it later, run `claude plugin marketplace update dotswarm` and `claude plugin update dotswarm@dotswarm`, then restart Claude Code. The plugin provides `dotswarm:dotswarm-designer`, `dotswarm:dotswarm-writer` and `dotswarm:dotswarm-reviewer` there.
+To update it later, run `claude plugin marketplace update dotswarm` and `claude plugin update dotswarm@dotswarm`, then restart Claude Code. The plugin provides five agents there: `dotswarm:dotswarm-designer`, `dotswarm:dotswarm-writer`, `dotswarm:dotswarm-reviewer`, `dotswarm:dotswarm-judge` and `dotswarm:dotswarm-builder`.
 
 ## Updating
 
@@ -129,7 +150,7 @@ codex plugin marketplace upgrade dotswarm
 codex plugin add dotswarm@dotswarm
 ```
 
-Then start a new Codex session (open sessions keep the old version) and ask it to set DotSwarm up. `swarm_setup` replaces the DeepSeek Harness when the release pins a newer one; until then `swarm_doctor` reports the mismatch and `swarm_start` refuses to run on the old harness. Release 1.9.0 moves to a harness that needs Node 24.9 or newer and no longer needs pnpm; if `swarm_doctor` reports an older Node, update Node first. In the desktop app, remove the DotSwarm marketplace under **Plugins** and add it again. `codex plugin list` shows the installed version; compare it with the [latest release](https://github.com/Druidia-Bot/DotSwarm/releases).
+Then start a new Codex session; open sessions keep the old version. The first swarm brings the DeepSeek Harness and the swarm profile up to date by itself, once per release. It waits when another session is already doing that, and does not replace the harness while a swarm is running on the old one. Close sessions that were open before the update: from 1.14.0 on an older session leaves a newer setup alone, but a 1.13 one may put its own harness back. Release 1.14.0 moves to a harness that needs Node 24.22.3 or a newer 24.x, or Node 26.13.1 or newer; if `swarm_doctor` reports an unsupported Node, update Node first. In the desktop app, remove the DotSwarm marketplace under **Plugins** and add it again. `codex plugin list` shows the installed version; compare it with the [latest release](https://github.com/Druidia-Bot/DotSwarm/releases).
 
 ## What the coordinator gets
 
@@ -148,13 +169,13 @@ Then start a new Codex session (open sessions keep the old version) and ask it t
 | `swarm_result` | `review.revision` for complete reports, the Lead's report split into Summary, Changes, Verification, Unresolved, Handoff; `ledger.open` (warnings and failures nobody answered); `readFirst` (changed gates, scripts, config, schema, forms, auth); `git diff --stat`; for a swarm in a worktree, `git.patch` (one patch of everything the team changed) and `git.apply` (the command that applies it to your checkout); `ownerQuestions` (every question for the owner at an approval gate, numbered and complete); and writes `handoff.md` so the next stage can start in a fresh session |
 | `swarm_stop` | shut the runtime down; workspace changes stay. `remove_worktree: true` also deletes the swarm's worktree and branch once its patch is applied |
 | `swarm_resume` | Continue a detached or finished swarm in the same workspace. With mode and design unchanged, the Lead can reopen its session and restart any teammates it still needs. If the session cannot reopen or either setting changes, a new Lead gets the previous board, ledger, and last report. `resumed` says which happened and why. An idle swarm is stopped first. A swarm another live server owns cannot be resumed here. `token_budget` and `max_minutes` replace the limits for the continuation, which is how a swarm stopped at its budget carries on. |
-| `swarm_queue_add` | run many independent jobs as swarms in parallel: one small swarm per job (each build or refactor job in its own worktree), `concurrency` at a time, retried up to `max_attempts`, each capped by `token_budget` and `max_minutes`; omit `queue_id` to create a queue, pass it to add jobs |
-| `swarm_queue_status` | compressed state of a queue; `wait_ms` blocks until it needs you and `wake` names the reason (`question`, `job-failed`, `provider-quota`, `drained`, `halted`, `stopped`, `driven-elsewhere`, `timeout`); `since_seq` reports each ended job once, 20 rows at most per call; called with a `queue_id` whose server process is gone, it takes the queue over |
+| `swarm_queue_add` | run many independent jobs as swarms in parallel: one small swarm per job (each build or refactor job in its own worktree), `concurrency` at a time, retried up to `max_attempts`, each capped by `token_budget` and `max_minutes`; `brief_words` sets the length of each brief; omit `queue_id` to create a queue, pass it to add jobs |
+| `swarm_queue_status` | compressed state of a queue; `wait_ms` blocks until it needs you and `wake` names the reason (`question`, `job-failed`, `provider-quota`, `drained`, `halted`, `stopped`, `driven-elsewhere`, `timeout`, and with `wake_on: "any"` also `job-finished`); `since_seq` reports each ended job once, 20 rows at most per call; called with a `queue_id` whose server process is gone, it takes the queue over |
 | `swarm_queue_merge` | apply accepted jobs' patches to the checkout, checked one at a time so a patch that does not fit changes nothing and is listed with its reason; `redo_conflicts` sends those jobs back to be redone on the merged checkout |
 | `swarm_queue_stop` | cancel every job that has not finished, stop the running swarms, and optionally remove job worktrees; finished jobs keep their patches |
 | `swarm_halt` | the kill switch: stops every swarm in every DotSwarm server process on the machine and lets nothing start until it is lifted |
 | `swarm_list` | the most recent swarms (25 unless `limit` says otherwise), including detached ones and `owned-elsewhere` ones still running in another server process |
-| `swarm_setup`, `swarm_doctor` | install the runtime into the data directory; report health |
+| `swarm_setup`, `swarm_doctor` | set the runtime up now instead of with the next swarm; report health |
 
 ### How much work to delegate
 
@@ -205,7 +226,7 @@ DotSwarm ships none of DotBot's code. It looks for the client library at `DOTSWA
 
 ## Subagents: taste and images
 
-A swarm is cheap and thorough, but it cannot generate images and its taste is weaker than a frontier model's. On Codex, the plugin's server installs four lean subagents in your Codex home (`~/.codex/agents`) to cover that:
+A swarm is cheap and thorough, but it cannot generate images and its taste is weaker than a frontier model's. On Codex, the plugin's server installs six lean subagents in your Codex home (`~/.codex/agents`) to cover that:
 
 | Agent | Model | For |
 |---|---|---|
@@ -213,8 +234,10 @@ A swarm is cheap and thorough, but it cannot generate images and its taste is we
 | `dotswarm-designer` | `gpt-6.3-astra`, medium | visual direction, design systems, logo and brand, the first instance of each page or screen type, judging finished screens from their screenshots |
 | `dotswarm-imager` | `gpt-6-luna`, low | generating raster images from a written specification |
 | `dotswarm-writer` | `gpt-6.2-sol`, high | prose people read where voice and persuasion matter |
+| `dotswarm-judge` | `gpt-6.3-astra`, high | the enhance skill: ruling on review findings, and the final review |
+| `dotswarm-builder` | `gpt-6.2-sol`, high | the enhance skill: building the accepted plan |
 
-Each starts lean (memories, app guidance and the skills catalog are off) and returns paths and a summary, never content. The designer, reviewer and writer keep plugins on so they can reach `swarm_ledger`: when an assignment names a swarm id, they read that team's findings ledger, record decisions, warnings, failures and questions in it under their own name, and can send an entry to the Lead as a message. The imager runs without plugins.
+Each starts lean (memories, app guidance and the skills catalog are off) and returns paths and a summary, never content. The designer, reviewer and writer keep plugins on so they can reach `swarm_ledger`: when an assignment names a swarm id, they read that team's findings ledger, record decisions, warnings, failures and questions in it under their own name, and can send an entry to the Lead as a message. The imager, judge and builder run without plugins.
 
 To use other models, put your choices in `<data dir>/agents.json`; they are applied every time the agents are refreshed, so they survive updates while the instructions keep improving:
 
@@ -227,7 +250,7 @@ To use other models, put your choices in `<data dir>/agents.json`; they are appl
 
 Do not edit the `model` line of a managed file: the next server start restores it. To take a file over completely, remove its `# managed-by: dotswarm` line and DotSwarm will leave it alone.
 
-On Claude Code the designer and reviewer (`opus`) and the writer (`sonnet`) ship as plugin agents in `plugins/dotswarm/agents/*.md`, and nothing is written to a Codex home.
+On Claude Code the judge (`fable`), the designer, reviewer and builder (`opus`) and the writer (`sonnet`) ship as plugin agents in `plugins/dotswarm/agents/*.md`, and nothing is written to a Codex home.
 
 ## What is ours and what is upstream
 
@@ -237,7 +260,9 @@ On Claude Code the designer and reviewer (`opus`) and the writer (`sonnet`) ship
 | Stdio JSON-RPC client for the harness SDK protocol, including the questions and approval requests the runtime sends back | `src/dsh-client.mjs` |
 | Hybrid routing, native handoffs and scheduling | `src/hybrid.mjs`, `src/planning.mjs` |
 | Review records and local project experience | `src/outcomes.mjs` |
-| Swarm lifecycle, event folding, compressed status, persistence, resume, worktrees, per-swarm limits | `src/swarm.mjs`, `src/swarm-state.mjs` |
+| One swarm: its runtime, prompts and enforced limits; which swarms start and how one is continued | `src/swarm.mjs`, `src/swarm-manager.mjs` |
+| What a swarm's events say, its record on disk, its status and result | `src/swarm-state.mjs`, `src/swarm-record.mjs`, `src/swarm-report.mjs` |
+| Worktrees and patches, the team's questions, when a wait wakes the coordinator | `src/worktree.mjs`, `src/questions.mjs`, `src/attention.mjs` |
 | Job queue with leases and retries; the runner that turns jobs into swarms and merges their patches | `src/queue.mjs`, `src/queue-runner.mjs` |
 | Machine-wide limits: runtime slots, provider hold, halt switch | `src/control.mjs`, `src/lock.mjs` |
 | Lead prompt, worker protocol, review standard, quality bar, brief, verify, design, and refactor sections, report format | `src/prompt.mjs` |
@@ -250,7 +275,7 @@ On Claude Code the designer and reviewer (`opus`) and the writer (`sonnet`) ship
 
 The generated harness home disables telemetry, the upstream session-log contributor, and plugin-inventory contributions. The team works from the instruction files of the workspace it is given (`AGENTS.md`, `CLAUDE.md`); it does not load your personal instructions or skills from `~/.agents`, because its agents home is an empty directory inside the data directory.
 
-A team runs with full access by default and reads material nobody has vetted, so it does not inherit your secrets. Environment variables whose names look like credentials (`*_API_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_ACCESS_KEY`, `*_PRIVATE_KEY`, `*_CREDENTIALS`) are withheld from the runtime; only `DEEPSEEK_API_KEY` passes. If a build the team runs needs one (an `NPM_TOKEN` for a private registry, a deploy token), name it in `DOTSWARM_ENV_ALLOW` as a comma-separated list, or set it to `*` to pass everything as before. `swarm_doctor` lists the names it withholds, never the values. Each swarm writes `<data dir>/swarms/<id>/` with the Lead prompt, an `events.jsonl` of every runtime notification, the findings ledger, screenshots, and its state. Each queue writes `<data dir>/queues/<id>/queue.json`, and `<data dir>/control/` holds the halt switch, one small file per open runtime, and the provider hold.
+A team runs with full access by default and reads material nobody has vetted, so it does not inherit your secrets. Environment variables whose names look like credentials (`KEY`, `PAT`, `TOKEN`, `SECRET`, `PASSWORD` or `CREDENTIALS` as a word in the name, as in `OPENAI_API_KEY` or `GH_PAT`), and those whose value is a URL with a password in it (other than the standard proxy variables), are withheld from the runtime; only `DEEPSEEK_API_KEY` passes. If a build the team runs needs one (an `NPM_TOKEN` for a private registry, a deploy token), name it in `DOTSWARM_ENV_ALLOW` as a comma-separated list, or set it to `*` to pass everything as before. `swarm_doctor` lists the names it withholds, never the values. Each swarm writes `<data dir>/swarms/<id>/` with the Lead prompt, an `events.jsonl` of every runtime notification, the findings ledger, screenshots, and its state. Each queue writes `<data dir>/queues/<id>/queue.json`, and `<data dir>/control/` holds the halt switch, one small file per open runtime, and the provider hold.
 
 DeepSeek charges for each team member, and a queue multiplies that by its concurrency; see [Limits DotSwarm enforces](#limits-dotswarm-enforces) for the caps and the halt switch. Its web searches carry no per-search fee. To limit the coordinator's cost, the skill encourages working in batches, reading summaries, and waiting on `swarm_status` instead of polling. Set `DOTSWARM_PRICE_INPUT_PER_M` and `DOTSWARM_PRICE_OUTPUT_PER_M` (USD per million tokens) for a dollar estimate in the cost line, and `DOTSWARM_PRICE_CACHE_READ_PER_M` to include prompt tokens served from the provider cache, which bill at their own lower rate.
 

@@ -19,9 +19,11 @@ export const VERSION = (() => {
 
 export const PROFILE_NAME = 'swarm';
 export const DSH_PACKAGE = '@deepseek-ai/dsh';
-export const DSH_VERSION = '0.2.2-rc.5';
-// The harness refuses older Node; the runtime is started with the Node that runs this server.
-export const MIN_NODE = '24.9.0';
+export const DSH_VERSION = '0.4.0-rc.2';
+// The harness refuses other Node versions; the runtime is started with the Node that runs this server.
+// Oldest release per supported major, ascending. Majors between them are refused, later ones accepted.
+export const NODE_FLOORS = Object.freeze(['24.22.3', '26.13.1']);
+export const NODE_NEEDED = `Node ${NODE_FLOORS[0]} or a newer 24.x, or Node ${NODE_FLOORS[1]} or newer`;
 
 export const DEFAULTS = Object.freeze({
   provider: 'deepseek-official',
@@ -48,11 +50,6 @@ export function dataDir() {
     return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'DotSwarm');
   }
   return path.join(os.homedir(), '.dotswarm');
-}
-
-/** Alias kept for the swarm and monitor modules. */
-export function workDir() {
-  return dataDir();
 }
 
 export function harnessDir() {
@@ -117,6 +114,22 @@ export function limitOf(value, envName, fallback = null) {
   return positiveInt(process.env[envName]) ?? fallback;
 }
 
+/** A setting that must be one of a few values: `fallback` when absent, an error when it is anything else. */
+export function oneOf(value, name, allowed, fallback) {
+  if (value === undefined || value === null) return fallback;
+  if (!allowed.includes(value)) throw new Error(`${name} must be one of ${allowed.join(', ')}`);
+  return value;
+}
+
+/** The directory a team works in, as the caller named it: never the one this server happens to run from. */
+export function requireWorkspace(value) {
+  const given = String(value ?? '').trim();
+  if (!path.isAbsolute(given)) throw new Error('workspace is required: the absolute path of the directory the team works in');
+  const workspace = path.resolve(given);
+  if (!fs.existsSync(workspace) || !fs.statSync(workspace).isDirectory()) throw new Error(`workspace does not exist: ${workspace}`);
+  return workspace;
+}
+
 /** An empty agents home of our own: the team must not load the user's global instructions or skills. */
 export function agentsHome() {
   return path.join(dshHome(), 'agents-home');
@@ -124,12 +137,11 @@ export function agentsHome() {
 
 /** Whether the Node running this process can run the pinned harness. */
 export function nodeSupported(version = process.versions.node) {
-  const have = version.split('.').map(Number);
-  const need = MIN_NODE.split('.').map(Number);
-  for (let i = 0; i < 3; i += 1) {
-    if ((have[i] ?? 0) !== need[i]) return (have[i] ?? 0) > need[i];
-  }
-  return true;
+  const [major, minor = 0, patch = 0] = version.split('.').map(Number);
+  const floors = NODE_FLOORS.map((floor) => floor.split('.').map(Number));
+  if (major > floors.at(-1)[0]) return true;
+  const floor = floors.find(([m]) => m === major);
+  return Boolean(floor) && (minor > floor[1] || (minor === floor[1] && patch >= floor[2]));
 }
 
 export function profileDir() {
@@ -165,7 +177,12 @@ export function installedDshVersion() {
 /** Whether the harness is present and is the pinned version (an override is taken as is). */
 export function dshCurrent() {
   if (!dshInstalled()) return false;
-  return Boolean(process.env.DOTSWARM_DSH_BIN) || installedDshVersion() === DSH_VERSION;
+  return Boolean(process.env.DOTSWARM_DSH_BIN) || (installedDshVersion() === DSH_VERSION && !fs.existsSync(installMarker()));
+}
+
+/** There while npm installs the harness. One left behind means the install was cut short: the version is right and packages are missing. */
+export function installMarker() {
+  return path.join(harnessDir(), 'installing');
 }
 
 /** npm lockfile for the pinned harness, shipped with the plugin so its whole dependency tree is pinned. */
@@ -185,29 +202,36 @@ export function keyFile() {
 export function deepseekKeySource() {
   if (process.env.DEEPSEEK_API_KEY) return 'environment';
   const home = dshHome();
-  for (const [file, label] of [
-    [path.join(home, '.credentials.yaml'), 'dsh-home/.credentials.yaml'],
-    [path.join(home, '.env'), 'dsh-home/.env'],
+  for (const [file, label, configured] of [
+    [path.join(home, '.credentials.yaml'), 'dsh-home/.credentials.yaml', /DEEPSEEK_API_KEY/],
+    // An empty or commented line is a key nobody has filled in yet.
+    [path.join(home, '.env'), 'dsh-home/.env', /^\s*(export\s+)?DEEPSEEK_API_KEY[ \t]*=[ \t]*["']?[^\s"'#]/m],
   ]) {
     try {
-      if (fs.readFileSync(file, 'utf8').includes('DEEPSEEK_API_KEY')) return label;
+      if (configured.test(fs.readFileSync(file, 'utf8'))) return label;
     } catch { /* absent */ }
   }
   return null;
 }
 
-const SECRET_NAME = /(^|_)(API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIALS?)(_|$)/i;
+const SECRET_NAME = /(^|_)((API|ACCESS|PRIVATE)?KEY|PAT|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIALS?)(_|$)/i;
+const URL_WITH_PASSWORD = /^\s*[a-z][a-z0-9+.-]*:\/\/[^\s/?#:]*:[^\s/?#]+@/i;
+// The harness routes its own model requests through these, so a team without them cannot reach the provider.
+const PROXY_NAME = /^(https?|all)_proxy$/i;
 
 /**
- * Names of environment variables that look like secrets and are therefore not handed to the
- * team: it runs with full access by default and reads untrusted material. DEEPSEEK_API_KEY always
- * passes; DOTSWARM_ENV_ALLOW names others a build needs (comma-separated), or * for everything.
+ * Names of environment variables that look like secrets, by their name or because the value is a
+ * URL with a password in it, and are therefore not handed to the team: it runs with full access by
+ * default and reads untrusted material. DEEPSEEK_API_KEY and the standard proxy variables always
+ * pass; DOTSWARM_ENV_ALLOW names others a build needs (comma-separated), or * for everything.
  */
 export function withheldEnvNames(env = process.env) {
   const allow = String(env.DOTSWARM_ENV_ALLOW ?? '').split(',').map((name) => name.trim().toUpperCase()).filter(Boolean);
   if (allow.includes('*')) return [];
   const allowed = new Set(['DEEPSEEK_API_KEY', ...allow]);
-  return Object.keys(env).filter((name) => SECRET_NAME.test(name) && !allowed.has(name.toUpperCase())).sort();
+  return Object.entries(env)
+    .filter(([name, value]) => (SECRET_NAME.test(name) || (URL_WITH_PASSWORD.test(value) && !PROXY_NAME.test(name))) && !allowed.has(name.toUpperCase()))
+    .map(([name]) => name).sort();
 }
 
 /** Environment handed to every dsh subprocess. Telemetry off, home pinned, other secrets withheld. */

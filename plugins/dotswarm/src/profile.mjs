@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { PROFILE_NAME, agentsHome, dshBin, dshEnv, dshHome, profileDir } from './config.mjs';
+import { PROFILE_NAME, agentsHome, dshBin, dshEnv, dshHome, findingsServerPath, profileDir, toPosix } from './config.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -27,6 +27,22 @@ export const PROFILE_PATCH = `# DotSwarm profile layer. The per-swarm patch adds
 - id: tool-subagent-control
   config:
     interrupt: true
+# Parts of the shipped bundles meant for a person at a screen: progress notes to the user, offers
+# to build pages or install plugins, and the tool for inspecting the harness itself.
+- id: progress-updates
+  disabled: true
+- id: action-cards
+  disabled: true
+- id: creation-recommendations
+  disabled: true
+- id: plugin-recommendations
+  disabled: true
+- id: tool-cordis
+  disabled: true
+# Every swarm on this machine shares this profile, and what the plugin manager installs runs outside
+# the sandbox: a team must not be able to change it.
+- id: tool-plugin-manager
+  disabled: true
 `;
 
 export function profileManifest() {
@@ -79,24 +95,55 @@ export async function runDsh(args, { timeout = 300_000 } = {}) {
 
 /** One row of the composed tree, from its id line to the next row. */
 function row(text, id) {
-  const start = text.search(new RegExp(`^- id: ${id}\s*$`, 'm'));
+  const start = text.search(new RegExp(`^- id: ${id}\\s*$`, 'm'));
   if (start < 0) return null;
   const next = text.slice(start + 1).search(/^- id: /m);
   return next < 0 ? text.slice(start) : text.slice(start, start + 1 + next);
 }
 
-/** Compose the profile tree without booting it and check the rows we depend on. */
-export async function verifyProfile() {
-  const result = await runDsh(['--profile', PROFILE_NAME, '--dump-config'], { timeout: 120_000 });
-  const text = (result.stdout + '\n' + result.stderr).replace(/\r\n/g, '\n');
+/** Whether each row of the composed tree we depend on is as this release needs it. */
+export function profileRows(text) {
   const live = (id) => { const r = row(text, id); return r !== null && !/^\s+disabled:\s*true/m.test(r); };
-  const rows = {
+  return {
     sdkServer: /sdk-jsonrpc-server/.test(text),
     agentTeam: live('agent-team'),
     teamModeOn: /defaultEnabled:\s*true/.test(row(text, 'agent-team') ?? ''),
     teamTools: live('tool-agent-team'),
     subagentTools: live('tool-subagent') && live('tool-subagent-control'),
     sessionStorage: live('session-persistence-jsonl'),
+    pluginManagerOff: !live('tool-plugin-manager'),
   };
-  return { ok: result.ok && Object.values(rows).every(Boolean), rows, tail: text.slice(-3000) };
+}
+
+/** Compose the profile tree without booting it and check the rows we depend on. */
+export async function verifyProfile() {
+  const result = await runDsh(['--profile', PROFILE_NAME, '--dump-config'], { timeout: 120_000 });
+  const text = (result.stdout + '\n' + result.stderr).replace(/\r\n/g, '\n');
+  const rows = profileRows(text);
+  const lines = result.stderr.split(/\r?\n/).filter((line) => line.trim());
+  const cause = result.ok
+    ? `not as this release needs: ${Object.keys(rows).filter((name) => !rows[name]).join(', ')}`
+    : (lines.find((line) => /error/i.test(line)) ?? lines[0] ?? 'it did not start').trim().slice(0, 500);
+  return { ok: result.ok && Object.values(rows).every(Boolean), rows, cause };
+}
+
+/** Per-swarm patch layered over the profile: the findings ledger MCP server with literal paths. */
+export function swarmPatch({ findingsFile, swarmId }) {
+  const q = (s) => JSON.stringify(s);
+  return [
+    '# Generated per swarm. Findings ledger MCP server for every team member.',
+    '- insert:',
+    '    - id: mcp-findings',
+    "      name: '@deepseek-ai/dsh-mcp-client'",
+    '      config:',
+    '        serverName: findings',
+    '        transport: stdio',
+    `        command: ${q(toPosix(process.execPath))}`,
+    `        args: [${q(toPosix(findingsServerPath()))}]`,
+    '        env:',
+    `          SWARM_FINDINGS_FILE: ${q(toPosix(findingsFile))}`,
+    `          SWARM_ID: ${q(swarmId)}`,
+    '        failOnStartupError: true',
+    '',
+  ].join('\n');
 }

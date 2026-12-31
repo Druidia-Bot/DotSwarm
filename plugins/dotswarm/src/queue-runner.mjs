@@ -6,8 +6,8 @@ import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
-import path from 'node:path';
-import { DEFAULTS, LIMITS, limitOf, maxSwarms, tokenPrices, toPosix } from './config.mjs';
+import { holdUntil, seenBefore } from './attention.mjs';
+import { DEFAULTS, LIMITS, limitOf, maxSwarms, oneOf, requireWorkspace, tokenPrices, toPosix } from './config.mjs';
 import { liveSlots, providerHold, readHalt, throttled } from './control.mjs';
 import { JobQueue, driverAlive, jobCounts } from './queue.mjs';
 import { withAcceptedPatch } from './outcomes.mjs';
@@ -17,7 +17,6 @@ const TICK_MS = 3000;
 const BEAT_MS = 15_000;
 const RETRY_DELAY_MS = 5000;
 const SLOT_WAIT_MS = 15_000;
-const ATTENTION_POLL_MS = 2000;
 const FINISHED_ROWS = 20;
 const MAX_ATTEMPTS_CAP = 5;
 // Merge outcomes that leave nothing more to do for a job.
@@ -46,21 +45,22 @@ export function normalizeJobs(jobs) {
 
 /** What a swarm_queue_add call that creates a queue asks for, validated. */
 export function normalizeQueue(input) {
-  const workspace = path.resolve(String(input.workspace ?? '') || process.env.DOTSWARM_WORKSPACE || process.cwd());
-  if (!fs.existsSync(workspace) || !fs.statSync(workspace).isDirectory()) throw new Error(`workspace does not exist: ${workspace}`);
+  const workspace = requireWorkspace(input.workspace);
+  const permissionMode = oneOf(input.permission_mode, 'permission_mode', DEFAULTS.permissionModes);
   const criteria = strings(input.acceptance_criteria);
   return {
     workspace,
     concurrency: clamp(input.concurrency, LIMITS.queueConcurrency, 1, maxSwarms()),
     maxAttempts: clamp(input.max_attempts, LIMITS.queueMaxAttempts, 1, MAX_ATTEMPTS_CAP),
     settings: {
-      mode: DEFAULTS.modes.includes(input.mode) ? input.mode : 'build',
+      mode: oneOf(input.mode, 'mode', DEFAULTS.modes, 'build'),
       maxAgents: clamp(input.max_agents, DEFAULTS.maxAgents, 1, DEFAULTS.maxAgentsCap),
       ...(input.isolate === undefined ? {} : { isolate: Boolean(input.isolate) }),
-      ...(DEFAULTS.permissionModes.includes(input.permission_mode) ? { permissionMode: input.permission_mode } : {}),
+      ...(permissionMode ? { permissionMode } : {}),
       ...(input.model ? { model: String(input.model) } : {}),
       ...(input.reasoning_effort ? { reasoningEffort: String(input.reasoning_effort) } : {}),
       ...(input.max_tokens ? { maxTokens: Number(input.max_tokens) } : {}),
+      ...(input.brief_words ? { briefWords: Number(input.brief_words) } : {}),
       ...(input.context ? { context: String(input.context) } : {}),
       ...(criteria.length ? { acceptanceCriteria: criteria } : {}),
       // A queue runs unattended, so its jobs are capped unless the caller lifts the cap with 0.
@@ -85,6 +85,7 @@ function jobInput(data, job) {
     model: s.model,
     reasoning_effort: s.reasoningEffort,
     max_tokens: s.maxTokens,
+    brief_words: s.briefWords,
     token_budget: s.tokenBudget,
     max_minutes: s.maxMinutes,
   };
@@ -144,7 +145,7 @@ const finishedRow = (job) => (job.state === 'done'
 export class QueueRunner extends EventEmitter {
   /**
    * @param {JobQueue} queue
-   * @param {import('./swarm.mjs').SwarmManager} swarms
+   * @param {import('./swarm-manager.mjs').SwarmManager} swarms
    * @param {object} [options]
    * @param {boolean} [options.readOnly] another live server process drives this queue, or it is stopped
    */
@@ -275,13 +276,15 @@ export class QueueRunner extends EventEmitter {
     this.#startSwarm(job, data).then((swarm) => {
       if (this.#disposed) return void swarm.stop({ removeWorktree: Boolean(run.removeWorktree) }).catch(() => {});
       run.swarm = swarm;
+      this.lastError = null;
       swarm.state.on('change', this.kick);
       this.emit('change');
       this.kick();
     }, (error) => {
       this.running.delete(job.id);
-      // No free slot, or a halt: nothing was tried, so the job keeps its attempt and waits.
-      const waiting = error.code === 'SLOTS_FULL' || error.code === 'HALTED';
+      // No free slot, a halt, or a computer another release is using: nothing was tried, so the job keeps its attempt and waits.
+      const waiting = ['SLOTS_FULL', 'HALTED', 'NOT_SET_UP'].includes(error.code);
+      if (error.code === 'NOT_SET_UP') this.lastError = error.message;
       if (waiting) this.#slotWaitUntil = Date.now() + SLOT_WAIT_MS;
       try {
         this.queue.release(job.id, this.owner, { error: error.message, refund: waiting, delayMs: waiting ? SLOT_WAIT_MS : this.#retryDelayMs * job.attempts });
@@ -409,7 +412,6 @@ export class QueueRunner extends EventEmitter {
     const halt = readHalt();
     const ended = data.jobs.filter((j) => j.seq).sort((a, b) => a.seq - b.seq);
     const fresh = sinceSeq === undefined ? ended.slice(-5) : ended.filter((j) => j.seq > (Number(sinceSeq) || 0));
-    const failed = data.jobs.filter((j) => j.state === 'failed').map((j) => j.id);
     const now = Date.now();
     const running = this.readOnly
       ? data.jobs.filter((j) => j.state === 'leased').map((j) => ({ job: j.id, swarmId: j.swarms.at(-1) ?? null, attempt: j.attempts }))
@@ -430,7 +432,6 @@ export class QueueRunner extends EventEmitter {
       finished: fresh.slice(0, FINISHED_ROWS).map(finishedRow),
       ...(fresh.length > FINISHED_ROWS ? { finishedOmitted: fresh.length - FINISHED_ROWS } : {}),
       latestSeq: fresh.length > FINISHED_ROWS ? fresh[FINISHED_ROWS - 1].seq : data.seq,
-      ...(failed.length ? { failedJobs: failed } : {}),
       unmerged: data.jobs.filter((j) => j.state === 'done' && j.result.patch && j.merged?.status !== 'applied').length,
       cost: this.#cost(data),
       ...(this.lastError ? { runnerError: this.lastError } : {}),
@@ -442,7 +443,7 @@ export class QueueRunner extends EventEmitter {
     const hold = providerHold();
     return {
       state: this.#stateOf(data, jobCounts(data.jobs)),
-      questions: this.#questions().map((q) => `${q.swarmId}:${q.id}`),
+      questions: this.#questions(),
       failedSeq: Math.max(0, ...data.jobs.filter((j) => j.state === 'failed' || j.state === 'cancelled').map((j) => j.seq ?? 0)),
       // The hold's end identifies it: a second hold during one wait is news again.
       quota: hold?.active && hold.kind === 'quota' ? hold.until : null,
@@ -456,25 +457,18 @@ export class QueueRunner extends EventEmitter {
    */
   waitForAttention(timeoutMs, { sinceSeq, any = false } = {}) {
     const start = this.#attention(sinceSeq === undefined ? undefined : Number(sinceSeq) || 0);
-    const check = () => {
+    const key = (q) => `${q.swarmId}:${q.id}`;
+    const known = start.questions.filter((q) => seenBefore(q)).map(key);
+    return holdUntil(this, timeoutMs, () => {
       const now = this.#attention();
       if (now.state === 'stopped' || now.state === 'halted' || now.state === 'driven-elsewhere') return now.state;
-      if (now.questions.some((q) => !start.questions.includes(q))) return 'question';
+      if (now.questions.some((q) => !known.includes(key(q)))) return 'question';
       // Before drained: a queue whose last job failed has something to say first.
       if (now.failedSeq > start.seq) return 'job-failed';
       if (now.state === 'drained') return 'drained';
       if (now.quota && now.quota !== start.quota) return 'provider-quota';
       if (any && now.seq > start.seq) return 'job-finished';
       return null;
-    };
-    const initial = check();
-    if (initial || timeoutMs <= 0) return Promise.resolve(initial ?? 'timeout');
-    return new Promise((resolve) => {
-      const done = (reason) => { clearTimeout(timer); clearInterval(poll); this.off('change', onChange); resolve(reason); };
-      const onChange = () => { let r; try { r = check(); } catch { return; } if (r) done(r); };
-      const poll = setInterval(onChange, ATTENTION_POLL_MS);
-      const timer = setTimeout(() => done('timeout'), timeoutMs);
-      this.on('change', onChange);
     });
   }
 
@@ -590,7 +584,7 @@ export class QueueRunner extends EventEmitter {
 }
 
 export class QueueManager {
-  /** @param {import('./swarm.mjs').SwarmManager} swarms */
+  /** @param {import('./swarm-manager.mjs').SwarmManager} swarms */
   constructor(swarms, runnerOptions = {}) {
     this.swarms = swarms;
     this.runners = new Map();

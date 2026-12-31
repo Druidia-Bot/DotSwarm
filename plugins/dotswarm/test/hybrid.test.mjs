@@ -38,18 +38,18 @@ test('decisions stay with the session and independent reviews use the current ho
   assert.equal(plan({ workspace, tasks }).waves[0][1].executor, 'dotswarm-reviewer');
 });
 
-test('a high-risk native assignment retains host-specific review instructions without a key', () => {
+test('a high-risk native assignment retains host-specific review instructions without a key', async () => {
   const tasks = [{ id: 'signin', kind: 'design', objective: 'Sketch a form', write_scopes: ['auth.js'] }];
-  const batch = dispatch({ workspace, tasks }, { ...missing, codex: false });
+  const batch = await dispatch({ workspace, tasks }, { ...missing, codex: false });
   assert.equal(batch.host[0].agent, 'dotswarm:dotswarm-designer');
   assert.equal(batch.host[0].independentReview.agent, 'dotswarm:dotswarm-reviewer');
   assert.deepEqual(batch.launched, []);
 });
 
-test('missing provider leaves host assignments available and clearly marks pending work', () => {
+test('missing provider leaves host assignments available and clearly marks pending work', async () => {
   const tasks = [{ id: 'a', kind: 'decision', objective: 'Choose direction' },
     { id: 'b', kind: 'brief', objective: 'Read sources' }];
-  const result = dispatch({ workspace, tasks }, missing);
+  const result = await dispatch({ workspace, tasks }, missing);
   assert.equal(result.host[0].action, 'coordinate');
   assert.equal(result.queueId, undefined);
   assert.deepEqual(result.pending, ['b']);
@@ -57,21 +57,21 @@ test('missing provider leaves host assignments available and clearly marks pendi
   assert.deepEqual(result.launched, []);
 });
 
-test('dispatch refuses scope and dependency mistakes before attempting provider work', () => {
+test('dispatch refuses scope and dependency mistakes before attempting provider work', async () => {
   let starts = 0;
   const run = (tasks, extra) => dispatch({ workspace, tasks, ...extra }, { codex: true, requireRuntime() { starts++; } });
   const a = { id: 'a', kind: 'build', objective: 'Implement', write_scopes: ['src'] };
-  assert.throws(() => run([a, { ...a, id: 'b', write_scopes: ['src/file'] }]), /one ready wave/);
-  assert.throws(() => run([a, { ...a, id: 'b', after: ['a'] }]), /one ready wave/);
-  assert.throws(() => run([{ ...a, specialist: 'writer' }]), /Conflicting/);
-  assert.throws(() => run([{ ...a, write_scopes: [] }]), /write_scopes/);
-  assert.throws(() => run([{ ...a, kind: 'review' }]), /read-only/);
-  assert.throws(() => run([a], { permission_mode: 'read-only' }), /conflicts/);
-  assert.throws(() => run([a], { max_minutes: 'zero' }), /max_minutes/);
-  assert.throws(() => run([{ ...a, read_only: 'false' }]), /boolean/);
-  assert.throws(() => run([{ ...a, kind: 'unknown' }]), /Unknown task/);
+  await assert.rejects(() => run([a, { ...a, id: 'b', write_scopes: ['src/file'] }]), /one ready wave/);
+  await assert.rejects(() => run([a, { ...a, id: 'b', after: ['a'] }]), /one ready wave/);
+  await assert.rejects(() => run([{ ...a, specialist: 'writer' }]), /Conflicting/);
+  await assert.rejects(() => run([{ ...a, write_scopes: [] }]), /write_scopes/);
+  await assert.rejects(() => run([{ ...a, kind: 'review' }]), /read-only/);
+  await assert.rejects(() => run([a], { permission_mode: 'read-only' }), /conflicts/);
+  await assert.rejects(() => run([a], { max_minutes: 'zero' }), /max_minutes/);
+  await assert.rejects(() => run([{ ...a, read_only: 'false' }]), /boolean/);
+  await assert.rejects(() => run([{ ...a, kind: 'unknown' }]), /Unknown task/);
   assert.equal(starts, 0);
-  assert.match(run([a]).blocked, /git checkout/);
+  assert.match((await run([a])).blocked, /git checkout/);
 });
 
 test('native reviewer instructions match, with a restricted tool set on both hosts', () => {
@@ -93,7 +93,7 @@ test('readers do not overlap writers when planning waves', () => {
   assert.deepEqual(plan({ workspace, tasks: tasks.slice().reverse() }).waves.map((w) => w.map((t) => t.id).sort()), [['audit', 'build']]);
 });
 
-test('dispatch runs a provider edit beside a read-only host assignment instead of refusing the group', () => {
+test('dispatch runs a provider edit beside a read-only host assignment instead of refusing the group', async () => {
   const created = [];
   const queues = { create(input, opts) {
     created.push({ input, opts });
@@ -104,7 +104,7 @@ test('dispatch runs a provider edit beside a read-only host assignment instead o
     { id: 'audit', kind: 'review', objective: 'Audit error handling' },
     { id: 'build', kind: 'build', objective: 'Add the help page', write_scopes: ['src/help.js'] },
   ];
-  const batch = dispatch({ workspace: repo, tasks }, { codex: true, queues, requireRuntime() {} });
+  const batch = await dispatch({ workspace: repo, tasks }, { codex: true, queues, requireRuntime() {} });
   assert.deepEqual(batch.launched, [{ id: 'build', job: 'j-001' }]);
   assert.deepEqual(batch.host.map((h) => [h.id, h.agent]), [['audit', 'dotswarm-reviewer']]);
   assert.equal(batch.blocked, undefined);
@@ -135,7 +135,7 @@ test('./ normalizes to the workspace root like the directory scope it names', ()
   assert.deepEqual(waves[0].map((t) => t.id), ['root']);
 });
 
-test('sensitive paths cover tokens beside globs, parentheses and Windows separators', () => {
+test('sensitive paths cover tokens beside globs, parentheses and Windows separators', async () => {
   for (const p of ['src/*auth*', 'app/(auth)/login/page.tsx', 'src\\auth.js', 'src/sessions/a.js',
     'src/deployments/prod.yaml', 'src/schemas/user.sql', 'src/password.ts']) {
     assert.equal(sensitivePath(p), true, p);
@@ -147,29 +147,29 @@ test('sensitive paths cover tokens beside globs, parentheses and Windows separat
   ] });
   assert.deepEqual(waves.map((w) => w.map((t) => t.id)), [['glob', 'route']]);
   assert.ok(waves[0][0].review && waves[0][1].review);
-  const batch = dispatch({ workspace, tasks: [{ id: 'glob', kind: 'design', objective: 'Build sign-in', write_scopes: ['src/*auth*'] }] },
+  const batch = await dispatch({ workspace, tasks: [{ id: 'glob', kind: 'design', objective: 'Build sign-in', write_scopes: ['src/*auth*'] }] },
     { ...missing, codex: true });
   assert.ok(batch.host[0].independentReview);
 });
 
-test('dispatch validates queue options and uses the planner host naming defaults on host-only groups', () => {
+test('dispatch validates queue options and uses the planner host naming defaults on host-only groups', async () => {
   const options = { queues: {}, requireRuntime: () => { throw new Error('Missing provider key'); } };
   const decision = [{ id: 'a', kind: 'decision', objective: 'Choose direction' }];
-  assert.throws(() => dispatch({ workspace, tasks: decision, permission_mode: 'bogus' }, options), /permission_mode/);
-  assert.throws(() => dispatch({ workspace, tasks: decision, max_minutes: 'zero' }, options), /max_minutes/);
-  assert.deepEqual(dispatch({ workspace, tasks: decision, max_minutes: 0 }, options).host.map((h) => h.id), ['a']);
+  await assert.rejects(() => dispatch({ workspace, tasks: decision, permission_mode: 'bogus' }, options), /permission_mode/);
+  await assert.rejects(() => dispatch({ workspace, tasks: decision, max_minutes: 'zero' }, options), /max_minutes/);
+  assert.deepEqual((await dispatch({ workspace, tasks: decision, max_minutes: 0 }, options)).host.map((h) => h.id), ['a']);
   const design = [{ id: 'signin', kind: 'design', objective: 'Sketch a form', write_scopes: ['auth.js'], high_risk: true }];
-  const batch = dispatch({ workspace, tasks: design }, options);
+  const batch = await dispatch({ workspace, tasks: design }, options);
   assert.equal(batch.host[0].agent, 'dotswarm-designer');
   assert.equal(batch.host[0].independentReview.agent, 'dotswarm-reviewer');
 });
 
-test('bracketed directory names are literal in a scope, a review task is not reviewed by itself, and a blocker is always named', () => {
+test('bracketed directory names are literal in a scope, a review task is not reviewed by itself, and a blocker is always named', async () => {
   assert.deepEqual(outsideScope(['app/products/[id]/page.tsx', 'app/products/[id]/.env', 'app/other/page.tsx'], ['app/products/[id]/*']), ['app/other/page.tsx']);
   assert.deepEqual(outsideScope(['src/a.js', 'src/b.ts'], ['src/[ab].js']), ['src/b.ts'], 'a character class still works');
   const [[check, edit]] = plan({ workspace: os.tmpdir(), tasks: [{ id: 'check', kind: 'review', high_risk: true }, { id: 'edit', write_scopes: ['src'], high_risk: true }] }, true).waves;
   assert.deepEqual([check.executor, check.review, check.reviewer], ['dotswarm-reviewer', undefined, undefined]);
   assert.equal(edit.reviewer, 'dotswarm-reviewer');
-  const blocked = dispatch({ workspace: os.tmpdir(), tasks: [{ id: 'read', kind: 'verify', read_only: true, objective: 'look' }] }, { queues: {}, requireRuntime: () => { throw 'no key'; } });
+  const blocked = await dispatch({ workspace: os.tmpdir(), tasks: [{ id: 'read', kind: 'verify', read_only: true, objective: 'look' }] }, { queues: {}, requireRuntime: () => { throw 'no key'; } });
   assert.deepEqual([blocked.blocked, blocked.pending], ['no key', ['read']]);
 });

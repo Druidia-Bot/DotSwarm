@@ -1,12 +1,12 @@
 {
   "name": "dotswarm",
-  "version": "1.13.0",
+  "version": "1.14.0",
   "private": true,
   "type": "module",
   "description": "Codex and Claude Code coordinate native specialists and DeepSeek workers.",
   "license": "MIT",
   "engines": {
-    "node": ">=24.9.0"
+    "node": "^24.22.3 || >=26.13.1"
   },
   "scripts": {
     "setup": "node src/cli.mjs setup",
@@ -19,6 +19,6 @@
     "unhalt": "node src/cli.mjs unhalt"
   },
   "devDependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2"
+    "@modelcontextprotocol/sdk": "1.32.3"
   }
 }
