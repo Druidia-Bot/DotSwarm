@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { PROFILE_NAME, agentsHome, dshBin, dshEnv, dshHome, profileDir } from './config.mjs';
+import { PROFILE_NAME, agentsHome, dshBin, dshEnv, dshHome, findingsServerPath, profileDir, toPosix } from './config.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -125,4 +125,25 @@ export async function verifyProfile() {
     ? `not as this release needs: ${Object.keys(rows).filter((name) => !rows[name]).join(', ')}`
     : (lines.find((line) => /error/i.test(line)) ?? lines[0] ?? 'it did not start').trim().slice(0, 500);
   return { ok: result.ok && Object.values(rows).every(Boolean), rows, cause };
+}
+
+/** Per-swarm patch layered over the profile: the findings ledger MCP server with literal paths. */
+export function swarmPatch({ findingsFile, swarmId }) {
+  const q = (s) => JSON.stringify(s);
+  return [
+    '# Generated per swarm. Findings ledger MCP server for every team member.',
+    '- insert:',
+    '    - id: mcp-findings',
+    "      name: '@deepseek-ai/dsh-mcp-client'",
+    '      config:',
+    '        serverName: findings',
+    '        transport: stdio',
+    `        command: ${q(toPosix(process.execPath))}`,
+    `        args: [${q(toPosix(findingsServerPath()))}]`,
+    '        env:',
+    `          SWARM_FINDINGS_FILE: ${q(toPosix(findingsFile))}`,
+    `          SWARM_ID: ${q(swarmId)}`,
+    '        failOnStartupError: true',
+    '',
+  ].join('\n');
 }

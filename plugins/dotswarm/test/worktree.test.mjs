@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 process.env.DOTSWARM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-worktree-test-'));
-const { SwarmManager } = await import('../src/swarm.mjs');
+const { SwarmManager } = await import('../src/swarm-manager.mjs');
 const { DshClient } = await import('../src/dsh-client.mjs');
 const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-dsh.mjs');
 
@@ -163,4 +163,23 @@ test('a burst of tool errors still wakes the coordinator late in a long run', as
   assert.equal(await Promise.race([waiting, pending]), 'pending', 'the harness\'s own guards are not failures');
   for (let i = 0; i < 3; i += 1) toolError('EPERM');
   assert.equal(await waiting, 'tool-errors');
+});
+
+test('a worktree that cannot be made leaves the checkout alone, even when that is a worktree itself', async (t) => {
+  const { dir, git } = tempGitRepo();
+  const checkout = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-linked-')), 'mine');
+  git('worktree', 'add', '-q', '-b', 'mine', checkout);
+  fs.writeFileSync(path.join(checkout, 'unsaved.txt'), 'not committed\n');
+  // Its message hook refuses the commit that holds the uncommitted work, after the worktree was added.
+  fs.writeFileSync(path.join(dir, '.git', 'hooks', 'prepare-commit-msg'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const manager = new SwarmManager({ launch });
+  t.after(() => manager.shutdownAll());
+  const failed = await manager.start({ objective: 'x', workspace: checkout }).then(() => null, (error) => error);
+  assert.ok(failed, 'the start fails');
+  const swarm = manager.get(failed.swarmId);
+  assert.equal(swarm.branch, null, 'it owns no worktree');
+  assert.deepEqual(await swarm.stop({ removeWorktree: true }), { phase: 'failed', worktree: 'this swarm has no worktree' });
+  assert.equal(fs.readFileSync(path.join(checkout, 'unsaved.txt'), 'utf8'), 'not committed\n');
+  assert.equal(git('worktree', 'list', '--porcelain').match(/^worktree /gm).length, 2, 'the half-made one is gone');
+  assert.equal(git('branch', '--list', 'swarm/*'), '');
 });

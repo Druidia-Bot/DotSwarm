@@ -7,7 +7,7 @@ import { PROFILE_NAME } from './config.mjs';
 import { clearHalt, clearProviderHold, liveSlots, setHalt } from './control.mjs';
 import { runDsh } from './profile.mjs';
 import { runDoctor, runSetup } from './setup.mjs';
-import { SwarmManager } from './swarm.mjs';
+import { SwarmManager } from './swarm-manager.mjs';
 
 const [command = 'doctor', ...rest] = process.argv.slice(2);
 const flags = new Set(rest.filter((a) => a.startsWith('--')));

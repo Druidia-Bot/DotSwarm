@@ -7,7 +7,10 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 process.env.DOTSWARM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-swarm-test-'));
-const { Swarm, SwarmManager, attentionReason } = await import('../src/swarm.mjs');
+const { attentionReason } = await import('../src/attention.mjs');
+const { Swarm } = await import('../src/swarm.mjs');
+const { SwarmManager } = await import('../src/swarm-manager.mjs');
+const { summarize } = await import('../src/swarm-record.mjs');
 const { DshClient } = await import('../src/dsh-client.mjs');
 const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-dsh.mjs');
 
@@ -324,7 +327,7 @@ test('a question a member is stopped on stays open and wakes a wait that starts 
   t.after(() => manager.shutdownAll());
   const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1 });
   const deadline = Date.now() + 5000;
-  while (swarm.waiting.size < 2 && Date.now() < deadline) await swarm.waitForChange(500);
+  while (swarm.questions.waiting.size < 2 && Date.now() < deadline) await swarm.waitForChange(500);
 
   // Asked before the wait began, and nobody has been shown it.
   assert.equal(await swarm.waitForAttention(300), 'question');
@@ -560,10 +563,10 @@ test('stopping a swarm whose server is gone is written down, and only when someo
   const looking = new SwarmManager();
   assert.equal(looking.get(id).phase, 'detached');
   await looking.shutdownAll();
-  assert.equal(Swarm.summaryFromDisk(id).phase, 'detached');
+  assert.equal(summarize(id).phase, 'detached');
 
   assert.equal((await swarm.stop()).phase, 'stopped');
-  assert.equal(Swarm.summaryFromDisk(id).phase, 'stopped');
+  assert.equal(summarize(id).phase, 'stopped');
   assert.equal(Swarm.fromDisk(id).phase, 'stopped');
   const saved = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'));
   assert.ok(Date.parse(saved.endedAt) > 0);
@@ -572,7 +575,7 @@ test('stopping a swarm whose server is gone is written down, and only when someo
   // One that failed stays failed.
   save('failed');
   await Swarm.fromDisk(id).stop();
-  assert.equal(Swarm.summaryFromDisk(id).phase, 'failed');
+  assert.equal(summarize(id).phase, 'failed');
 });
 
 test('a continued swarm keeps its brief file, its screens folder and its word budget', async (t) => {

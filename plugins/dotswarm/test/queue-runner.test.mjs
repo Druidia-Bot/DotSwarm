@@ -14,7 +14,7 @@ function acceptPatches(runner) {
     if (result?.patch) review({ swarm_id: result.swarmId, stage: 'accepted', revision: result.revision, evidence: 'Fixture verified', resolution: 'Fixture findings checked' });
   }
 }
-const { SwarmManager } = await import('../src/swarm.mjs');
+const { SwarmManager } = await import('../src/swarm-manager.mjs');
 const { DshClient } = await import('../src/dsh-client.mjs');
 const { QueueManager, QueueRunner, normalizeQueue } = await import('../src/queue-runner.mjs');
 const { JobQueue } = await import('../src/queue.mjs');

@@ -1,7 +1,7 @@
 // A host owns its own agent tool. This server only launches the provider work.
 import { agentName, classify, plan, scopes } from './planning.mjs';
 import { DEFAULTS } from './config.mjs';
-import { isGitRepoSync } from './swarm.mjs';
+import { isGitRepoSync } from './worktree.mjs';
 
 // Both the dry run and dispatch use exactly the same schedule. The caller supplies
 // only an approved, dependency-free group. Nothing automatically starts a later group.

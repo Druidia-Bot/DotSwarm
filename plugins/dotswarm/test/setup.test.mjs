@@ -11,7 +11,7 @@ const { readSetup } = await import('../src/control.mjs');
 const { profileCurrent } = await import('../src/profile.mjs');
 const { ensureSetup, runSetup } = await import('../src/setup.mjs');
 const { QueueManager } = await import('../src/queue-runner.mjs');
-const { SwarmManager } = await import('../src/swarm.mjs');
+const { SwarmManager } = await import('../src/swarm-manager.mjs');
 
 const fake = fileURLToPath(new URL('./fixtures/fake-dsh.mjs', import.meta.url));
 const setupFile = () => path.join(controlDir(), 'setup.json');

@@ -260,7 +260,9 @@ On Claude Code the judge (`fable`), the designer, reviewer and builder (`opus`) 
 | Stdio JSON-RPC client for the harness SDK protocol, including the questions and approval requests the runtime sends back | `src/dsh-client.mjs` |
 | Hybrid routing, native handoffs and scheduling | `src/hybrid.mjs`, `src/planning.mjs` |
 | Review records and local project experience | `src/outcomes.mjs` |
-| Swarm lifecycle, event folding, compressed status, persistence, resume, worktrees, per-swarm limits | `src/swarm.mjs`, `src/swarm-state.mjs` |
+| One swarm: its runtime, prompts and enforced limits; which swarms start and how one is continued | `src/swarm.mjs`, `src/swarm-manager.mjs` |
+| What a swarm's events say, its record on disk, its status and result | `src/swarm-state.mjs`, `src/swarm-record.mjs`, `src/swarm-report.mjs` |
+| Worktrees and patches, the team's questions, when a wait wakes the coordinator | `src/worktree.mjs`, `src/questions.mjs`, `src/attention.mjs` |
 | Job queue with leases and retries; the runner that turns jobs into swarms and merges their patches | `src/queue.mjs`, `src/queue-runner.mjs` |
 | Machine-wide limits: runtime slots, provider hold, halt switch | `src/control.mjs`, `src/lock.mjs` |
 | Lead prompt, worker protocol, review standard, quality bar, brief, verify, design, and refactor sections, report format | `src/prompt.mjs` |

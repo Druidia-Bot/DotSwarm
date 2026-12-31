@@ -11,7 +11,7 @@ import { QueueManager } from './queue-runner.mjs';
 import { serveStdio } from './mcp.mjs';
 import { ensureSetup, requireKey, runDoctor, runSetup } from './setup.mjs';
 import { installAgents } from './agents.mjs';
-import { SwarmManager } from './swarm.mjs';
+import { SwarmManager } from './swarm-manager.mjs';
 import { DOTBOT_LIMITS, connectDotbot } from './dotbot.mjs';
 
 // DotBot is optional. Without its client and a key this is null and every tool behaves exactly

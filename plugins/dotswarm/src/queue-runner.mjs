@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import { holdUntil, seenBefore } from './attention.mjs';
 import { DEFAULTS, LIMITS, limitOf, maxSwarms, oneOf, requireWorkspace, tokenPrices, toPosix } from './config.mjs';
 import { liveSlots, providerHold, readHalt, throttled } from './control.mjs';
 import { JobQueue, driverAlive, jobCounts } from './queue.mjs';
@@ -16,7 +17,6 @@ const TICK_MS = 3000;
 const BEAT_MS = 15_000;
 const RETRY_DELAY_MS = 5000;
 const SLOT_WAIT_MS = 15_000;
-const ATTENTION_POLL_MS = 2000;
 const FINISHED_ROWS = 20;
 const MAX_ATTEMPTS_CAP = 5;
 // Merge outcomes that leave nothing more to do for a job.
@@ -145,7 +145,7 @@ const finishedRow = (job) => (job.state === 'done'
 export class QueueRunner extends EventEmitter {
   /**
    * @param {JobQueue} queue
-   * @param {import('./swarm.mjs').SwarmManager} swarms
+   * @param {import('./swarm-manager.mjs').SwarmManager} swarms
    * @param {object} [options]
    * @param {boolean} [options.readOnly] another live server process drives this queue, or it is stopped
    */
@@ -457,10 +457,9 @@ export class QueueRunner extends EventEmitter {
    */
   waitForAttention(timeoutMs, { sinceSeq, any = false } = {}) {
     const start = this.#attention(sinceSeq === undefined ? undefined : Number(sinceSeq) || 0);
-    // A question a member is stopped on always wakes, even one asked before this wait began.
     const key = (q) => `${q.swarmId}:${q.id}`;
-    const known = start.questions.filter((q) => !q.blocking).map(key);
-    const check = () => {
+    const known = start.questions.filter((q) => seenBefore(q)).map(key);
+    return holdUntil(this, timeoutMs, () => {
       const now = this.#attention();
       if (now.state === 'stopped' || now.state === 'halted' || now.state === 'driven-elsewhere') return now.state;
       if (now.questions.some((q) => !known.includes(key(q)))) return 'question';
@@ -470,15 +469,6 @@ export class QueueRunner extends EventEmitter {
       if (now.quota && now.quota !== start.quota) return 'provider-quota';
       if (any && now.seq > start.seq) return 'job-finished';
       return null;
-    };
-    const initial = check();
-    if (initial || timeoutMs <= 0) return Promise.resolve(initial ?? 'timeout');
-    return new Promise((resolve) => {
-      const done = (reason) => { clearTimeout(timer); clearInterval(poll); this.off('change', onChange); resolve(reason); };
-      const onChange = () => { let r; try { r = check(); } catch { return; } if (r) done(r); };
-      const poll = setInterval(onChange, ATTENTION_POLL_MS);
-      const timer = setTimeout(() => done('timeout'), timeoutMs);
-      this.on('change', onChange);
     });
   }
 
@@ -594,7 +584,7 @@ export class QueueRunner extends EventEmitter {
 }
 
 export class QueueManager {
-  /** @param {import('./swarm.mjs').SwarmManager} swarms */
+  /** @param {import('./swarm-manager.mjs').SwarmManager} swarms */
   constructor(swarms, runnerOptions = {}) {
     this.swarms = swarms;
     this.runners = new Map();
