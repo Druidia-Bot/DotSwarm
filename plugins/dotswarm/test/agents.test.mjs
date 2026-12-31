@@ -100,5 +100,8 @@ test('the designer, reviewer and writer share a team ledger on both hosts, and n
     assert.doesNotMatch(body(md), /swarm_(steer|start|stop|review|answer)/);
   }
   assert.match(read('dotswarm-reviewer.md'), /^tools: Read, Grep, Glob, mcp__plugin_dotswarm_dotswarm__swarm_ledger$/m, 'the reviewer stays read-only and gains only the ledger');
+  for (const name of ['dotswarm-designer', 'dotswarm-writer']) {
+    assert.match(read(`${name}.md`), /^tools: Read, Grep, Glob, Bash, Write, Edit, WebSearch, WebFetch, mcp__plugin_dotswarm_dotswarm__swarm_ledger$/m, `${name} starts no agents and no swarms`);
+  }
   assert.match(read('dotswarm-imager.toml'), /^plugins = false$/m);
 });

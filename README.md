@@ -250,7 +250,7 @@ To use other models, put your choices in `<data dir>/agents.json`; they are appl
 
 Do not edit the `model` line of a managed file: the next server start restores it. To take a file over completely, remove its `# managed-by: dotswarm` line and DotSwarm will leave it alone.
 
-On Claude Code the judge (`fable`), the designer, reviewer and builder (`opus`) and the writer (`sonnet`) ship as plugin agents in `plugins/dotswarm/agents/*.md`, and nothing is written to a Codex home.
+On Claude Code the judge (`fable`), the designer, reviewer and builder (`opus`) and the writer (`sonnet`) ship as plugin agents in `plugins/dotswarm/agents/*.md`, and nothing is written to a Codex home. Each has a fixed list of tools. The designer and writer get files, the shell, web search and fetch, and `swarm_ledger`, so they cannot start or stop a swarm or use your other connected tools.
 
 ## What is ours and what is upstream
 
