@@ -7,7 +7,8 @@
 // slow-teammate (the Lead goes idle while its teammate is still working) | die-mid-turn (the runtime
 // exits during the Lead's first turn) | quota (the Lead's first turn ends on an empty balance) |
 // rate-limit (the harness retries a throttled request, then carries on) | hold (the Lead's first
-// turn never ends) | no-report (the Lead stops without its final report).
+// turn never ends) | no-report (the Lead stops without its final report) | bad-profile (the composed
+// profile lacks a row DotSwarm needs).
 // A prompt containing "FAKE_WRITE <path> <word>" makes the team write that word to that file in the
 // workspace, so a test can tell one job's patch from another's.
 import fs from 'node:fs';
@@ -19,6 +20,13 @@ const out = (frame) => process.stdout.write(JSON.stringify(frame) + '\n');
 const notify = (method, params) => out({ jsonrpc: '2.0', method, params });
 let seq = 0;
 const event = (sessionId, type, data) => notify('session.event', { sessionId, event: { type, seq: ++seq, time: Date.now(), data } });
+
+// The composed profile, as setup reads it: the rows DotSwarm depends on.
+if (process.argv.includes('--dump-config')) {
+  const live = ['sdk-jsonrpc-server', 'tool-agent-team', 'tool-subagent', 'tool-subagent-control', 'session-persistence-jsonl'];
+  process.stdout.write([...live.map((id) => `- id: ${id}\n`), mode === 'bad-profile' ? '' : '- id: agent-team\n  config:\n    defaultEnabled: true\n', '- id: tool-plugin-manager\n  disabled: true\n'].join(''));
+  process.exit(0);
+}
 
 if (mode === 'exit-early') {
   process.stderr.write('fake dsh: boot failure\n');

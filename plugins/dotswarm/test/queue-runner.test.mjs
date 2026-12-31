@@ -614,7 +614,7 @@ test('hybrid dispatch isolates the approved edits and keeps specialist context o
     { id: 'cleanup', kind: 'refactor', objective: 'FAKE_WRITE lib.js new', write_scopes: ['lib.js'] },
   ];
   const options = { queues, codex: false, requireRuntime() {} };
-  const batch = dispatch({ workspace: dir, tasks, concurrency: 2, token_budget: 1000000, max_minutes: 4 }, options);
+  const batch = await dispatch({ workspace: dir, tasks, concurrency: 2, token_budget: 1000000, max_minutes: 4 }, options);
   assert.deepEqual(batch.launched, [{ id: 'logic', job: 'j-001' }, { id: 'cleanup', job: 'j-002' }]);
   assert.equal(batch.host[0].agent, 'dotswarm:dotswarm-writer');
   assert.match(batch.host[0].assignment, /private style guide/);
@@ -664,7 +664,7 @@ test('hybrid verification and briefs run read-only alongside a native review', a
   const { queues, swarms } = fleet(t);
   const { dir: workspace } = tempGitRepo();
   fs.writeFileSync(path.join(workspace, 'existing.txt'), 'user edit');
-  const batch = dispatch({ workspace, tasks: [
+  const batch = await dispatch({ workspace, tasks: [
     { id: 'qa', kind: 'verify', objective: 'Inspect the project', read_only: true },
     { id: 'brief', kind: 'brief', objective: 'Read the sources' },
     { id: 'judge', kind: 'review', objective: 'Independent review' },

@@ -17,4 +17,4 @@ codex plugin marketplace add Druidia-Bot/DotSwarm
 codex plugin add dotswarm@dotswarm
 
 echo 'DotSwarm installed for Codex.'
-echo 'Start a fresh Codex session and ask it to "check that DotSwarm is set up". The swarm_setup tool installs the DeepSeek Harness runtime into your local DotSwarm data directory (needs npm on PATH), then put DEEPSEEK_API_KEY=... in the key file it names.'
+echo 'Start a fresh Codex session and ask it to "check that DotSwarm is set up". It names the key file to put DEEPSEEK_API_KEY=... in. The first swarm installs the DeepSeek Harness runtime by itself (needs npm on PATH).'

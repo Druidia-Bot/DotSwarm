@@ -43,10 +43,12 @@ Say “enhance this codebase”, or pick the `enhance` skill (`/dotswarm:enhance
 | 2. Review | up to 12 DeepSeek reviewers, one angle each | every finding needs an exact line, a concrete failure and the smallest good fix |
 | 3. Judge | `dotswarm-judge` | checks the findings against the code and your vision, and sorts them into build now, roadmap, your decision or rejected |
 | 4. Build | `dotswarm-builder` | builds only what was accepted, checking and committing one packet at a time |
-| 5. Final review | a new `dotswarm-judge` | reads every changed line; real problems go back to the builder once |
+| 5. Final review | a new `dotswarm-judge` | asks whether the result is correct, good code, ready for growth and true to the vision; problems and new drift go back to the builder once |
 | 6. Finish | your session | reruns the checks and gives you the result, with your decisions as one numbered list |
 
 The judge runs on the maker's top model and the builder on the next one down: Fable and Opus in Claude Code, `gpt-6.3-astra` and `gpt-6.2-sol` in Codex. The volume of reading goes to DeepSeek.
+
+The final review is there to keep the code from turning to spaghetti over many runs. It reads the changed files as a whole, not only the diff, and looks for a second way of doing the same job, logic in the wrong place and special cases piling up. Each run also saves a short map of the code: which part owns what, and the one accepted way to do each recurring job. The next run is measured against it.
 
 Add a folder or feature to focus the run. Say “quick” for about five reviewers, “review only” to stop after the judge, or “pause after judging” to approve the plan before anything is built. The verdicts are saved in the project (`docs/enhance/` unless it keeps such reports elsewhere), so a later run does not raise rejected ideas again. Enhance needs a git repository and a DeepSeek key. It never merges, pushes or deploys.
 
@@ -123,7 +125,7 @@ curl -fsSL https://raw.githubusercontent.com/Druidia-Bot/DotSwarm/main/install-c
 
 That is all the subagents need: they install themselves into `~/.codex/agents` the first time the plugin's server starts, and work with no key and no further setup.
 
-Swarms need the DeepSeek side. In a fresh Codex session, ask it to set DotSwarm up. The `swarm_setup` tool installs the pinned DeepSeek Harness into your local DotSwarm data directory (`%LOCALAPPDATA%\DotSwarm` on Windows, `~/.dotswarm` elsewhere; override with `DOTSWARM_HOME`) and checks for your key. Put your key in the file it names:
+Swarms need the DeepSeek side: a key, and npm on your `PATH`. The rest sets itself up. Before the first swarm, DotSwarm installs the pinned DeepSeek Harness into your local data directory (`%LOCALAPPDATA%\DotSwarm` on Windows, `~/.dotswarm` elsewhere; override with `DOTSWARM_HOME`), which can take a few minutes. To do that ahead of time, ask it to set DotSwarm up. Put your key in this file:
 
 ```
 <data dir>/dsh-home/.env
@@ -148,7 +150,7 @@ codex plugin marketplace upgrade dotswarm
 codex plugin add dotswarm@dotswarm
 ```
 
-Then start a new Codex session (open sessions keep the old version) and ask it to set DotSwarm up. `swarm_setup` replaces the DeepSeek Harness when the release pins a newer one and rewrites the swarm profile; until then `swarm_doctor` reports the mismatch and `swarm_start` refuses to run on the old harness or profile. Release 1.14.0 moves to a harness that needs Node 24.22.3 or a newer 24.x, or Node 26.13.1 or newer; if `swarm_doctor` reports an unsupported Node, update Node first. In the desktop app, remove the DotSwarm marketplace under **Plugins** and add it again. `codex plugin list` shows the installed version; compare it with the [latest release](https://github.com/Druidia-Bot/DotSwarm/releases).
+Then start a new Codex session; open sessions keep the old version. The first swarm brings the DeepSeek Harness and the swarm profile up to date by itself, once per release. It waits when another session is already doing that, does not replace the harness while a swarm is running on the old one, and a session that still runs an older release does not undo it. Release 1.14.0 moves to a harness that needs Node 24.22.3 or a newer 24.x, or Node 26.13.1 or newer; if `swarm_doctor` reports an unsupported Node, update Node first. In the desktop app, remove the DotSwarm marketplace under **Plugins** and add it again. `codex plugin list` shows the installed version; compare it with the [latest release](https://github.com/Druidia-Bot/DotSwarm/releases).
 
 ## What the coordinator gets
 
@@ -173,7 +175,7 @@ Then start a new Codex session (open sessions keep the old version) and ask it t
 | `swarm_queue_stop` | cancel every job that has not finished, stop the running swarms, and optionally remove job worktrees; finished jobs keep their patches |
 | `swarm_halt` | the kill switch: stops every swarm in every DotSwarm server process on the machine and lets nothing start until it is lifted |
 | `swarm_list` | the most recent swarms (25 unless `limit` says otherwise), including detached ones and `owned-elsewhere` ones still running in another server process |
-| `swarm_setup`, `swarm_doctor` | install the runtime into the data directory; report health |
+| `swarm_setup`, `swarm_doctor` | set the runtime up now instead of with the next swarm; report health |
 
 ### How much work to delegate
 

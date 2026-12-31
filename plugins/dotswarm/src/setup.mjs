@@ -4,14 +4,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import {
-  DEFAULTS, DSH_PACKAGE, DSH_VERSION, NODE_NEEDED, dataDir, deepseekKeySource, dshBin, dshCurrent, dshHome,
+  DEFAULTS, DSH_PACKAGE, DSH_VERSION, NODE_NEEDED, VERSION, dataDir, deepseekKeySource, dshBin, dshCurrent, dshHome,
   dshInstalled, harnessDir, harnessLockFile, installedDshVersion, keyFile, maxSwarms, nodeSupported, profileDir, withheldEnvNames,
 } from './config.mjs';
-import { liveSlots, readHalt } from './control.mjs';
+import { liveSlots, readHalt, readSetup, setSetupRelease, withSetup } from './control.mjs';
 import { agentsStatus, codexHome, installAgents } from './agents.mjs';
 import { profileCurrent, runDsh, verifyProfile, writeProfileFiles } from './profile.mjs';
 
 const execFileAsync = promisify(execFile);
+const SETS_ITSELF_UP = 'the next swarm sets this up; swarm_setup does it now';
 
 /** Whether the shipped lockfile is for the harness version this release pins. */
 export function harnessLockCurrent() {
@@ -56,13 +57,17 @@ export async function installHarness() {
 }
 
 /**
- * Idempotent setup: harness, profile, composition check.
+ * Idempotent setup: harness, profile, composition check. One runs at a time on this computer.
  * A harness left by an older release is replaced when this release pins another version.
  * @param {object} [options]
  * @param {boolean} [options.agents] install the Codex subagents; false on a host that has its own
  * @returns {Promise<{ok: boolean, steps: Array<{label: string, ok: boolean, detail?: string}>, keyFile: string, dataDir: string}>}
  */
-export async function runSetup({ reinstall = false, agents: withAgents = true, log = () => {} } = {}) {
+export function runSetup(options) {
+  return withSetup(() => setUp(options));
+}
+
+async function setUp({ reinstall = false, agents: withAgents = true, log = () => {} } = {}) {
   const steps = [];
   const step = (label, ok, detail = '') => { steps.push({ label, ok, ...(detail ? { detail } : {}) }); log(`${ok ? 'OK' : '!!'}  ${label}${detail ? `  ${detail}` : ''}`); };
   try {
@@ -74,9 +79,15 @@ export async function runSetup({ reinstall = false, agents: withAgents = true, l
     }
 
     if (!nodeSupported()) throw new Error(`the DeepSeek Harness needs ${NODE_NEEDED}; this server runs on Node ${process.versions.node}. Update Node, restart the session, and run setup again`);
+    const install = !dshCurrent() || (reinstall && !process.env.DOTSWARM_DSH_BIN);
+    const had = installedDshVersion();
+    const open = liveSlots();
+    if (install && had && open.length) {
+      throw new Error(`${open.length} running swarm(s) still use the installed harness ${had}: ${open.join(', ')}. Wait until they finish or stop them, then try again`);
+    }
+    setSetupRelease(null);
     let locked = null;
-    if (!dshCurrent() || (reinstall && !process.env.DOTSWARM_DSH_BIN)) {
-      const had = installedDshVersion();
+    if (install) {
       log(`Installing ${DSH_PACKAGE}@${DSH_VERSION} into ${harnessDir()}${had ? ` (replacing ${had})` : ''} (a few minutes) ...`);
       ({ locked } = await installHarness());
     }
@@ -91,6 +102,7 @@ export async function runSetup({ reinstall = false, agents: withAgents = true, l
     const profile = await verifyProfile();
     step('profile composes with the sdk server and Agent Teams switched on', profile.ok, JSON.stringify(profile.rows));
     if (!profile.ok) throw new Error(`profile verification failed: ${profile.tail.slice(-2000)}`);
+    setSetupRelease(VERSION);
 
     const key = deepseekKeySource();
     step('DEEPSEEK_API_KEY', Boolean(key), key ? `from ${key}` : `add DEEPSEEK_API_KEY=... to ${keyFile()}`);
@@ -101,20 +113,51 @@ export async function runSetup({ reinstall = false, agents: withAgents = true, l
   }
 }
 
+const older = (a, b) => a.localeCompare(b, undefined, { numeric: true }) < 0;
+
+/** Whether this release, or a newer one that left everything as this one needs it, has set the computer up. */
+function setUpForUs() {
+  const { release } = readSetup();
+  return Boolean(release) && !older(release, VERSION) && dshCurrent() && profileCurrent();
+}
+
+/**
+ * Set this computer up when that has not been done for this release, so nobody has to ask for it
+ * after an install or an update. An older session that is still open never undoes a newer setup.
+ * @returns {Promise<string|null>} what was done, for the coordinator to pass on; null when nothing was
+ */
+export async function ensureSetup() {
+  if (!readSetup().busy && setUpForUs()) return null;
+  return withSetup(async () => {
+    // Another session may have done it while this one waited.
+    if (setUpForUs()) return null;
+    const { release } = readSetup();
+    if (release && older(VERSION, release)) {
+      throw new Error(`DotSwarm ${release} has set this computer up, and this session still runs ${VERSION}. Start a new session so the updated plugin loads. Call swarm_setup only if the user went back to ${VERSION} on purpose.`);
+    }
+    const report = await setUp({ agents: false });
+    if (!setUpForUs()) {
+      const failed = report.steps.findLast((s) => !s.ok);
+      throw new Error(`DotSwarm could not set itself up: ${failed?.detail ?? failed?.label ?? 'unknown reason'}. The next swarm tries again.`);
+    }
+    return `DotSwarm set itself up for release ${VERSION} first; that happens once per release.`;
+  });
+}
+
 /** Read-only health report. `agents: false` leaves the Codex subagents out, for a host that has its own. */
 export async function runDoctor({ agents: withAgents = true } = {}) {
   const checks = [];
   const check = (label, ok, detail = '') => checks.push({ label, ok, ...(detail ? { detail } : {}) });
   check(`node ${process.versions.node}`, nodeSupported(), nodeSupported() ? '' : `the DeepSeek Harness needs ${NODE_NEEDED}`);
-  check(`dsh executable`, dshInstalled(), dshInstalled() ? dshBin() : 'run swarm_setup');
+  check(`dsh executable`, dshInstalled(), dshInstalled() ? dshBin() : SETS_ITSELF_UP);
   if (dshInstalled()) {
     const v = await runDsh(['--version'], { timeout: 60_000 });
     check(`dsh --version ${v.stdout.trim()}`, v.ok, v.ok ? '' : v.stderr.slice(-300));
   }
   if (dshInstalled() && !process.env.DOTSWARM_DSH_BIN) {
-    check(`harness is the pinned ${DSH_VERSION}`, dshCurrent(), dshCurrent() ? '' : `found ${installedDshVersion() ?? 'an unreadable install'}; run swarm_setup`);
+    check(`harness is the pinned ${DSH_VERSION}`, dshCurrent(), dshCurrent() ? '' : `found ${installedDshVersion() ?? 'an unreadable install'}; ${SETS_ITSELF_UP}`);
   }
-  check('swarm profile is the one this release writes', profileCurrent(), profileCurrent() ? profileDir() : 'run swarm_setup');
+  check('swarm profile is the one this release writes', profileCurrent(), profileCurrent() ? profileDir() : SETS_ITSELF_UP);
   if (withAgents) {
     const agents = agentsStatus();
     check('Codex subagents', agents.length > 0 && agents.every((a) => a.state !== 'missing'),

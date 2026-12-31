@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // The MCP server the coordinator (the model running the Codex session) talks to.
 // A small set of tools; everything below them is the DeepSeek Harness Agent Teams runtime.
-import { DEFAULTS, LIMITS, NODE_NEEDED, VERSION, deepseekKeySource, dshCurrent, dshInstalled, keyFile, maxSwarms, nodeSupported } from './config.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DEFAULTS, LIMITS, NODE_NEEDED, VERSION, deepseekKeySource, keyFile, maxSwarms, nodeSupported } from './config.mjs';
 import { clearHalt, clearProviderHold, liveSlots, providerHold, readHalt } from './control.mjs';
 import { agentName, kinds, plan, specialists } from './planning.mjs';
 import { dispatch } from './hybrid.mjs';
@@ -9,8 +11,7 @@ import { MEMBER_FINDING_TYPES } from './findings.mjs';
 import { review, reasons } from './outcomes.mjs';
 import { QueueManager } from './queue-runner.mjs';
 import { serveStdio } from './mcp.mjs';
-import { profileCurrent } from './profile.mjs';
-import { runDoctor, runSetup } from './setup.mjs';
+import { ensureSetup, runDoctor, runSetup } from './setup.mjs';
 import { installAgents } from './agents.mjs';
 import { SwarmManager } from './swarm.mjs';
 import { DOTBOT_LIMITS, connectDotbot } from './dotbot.mjs';
@@ -19,7 +20,7 @@ import { DOTBOT_LIMITS, connectDotbot } from './dotbot.mjs';
 // as it does without DotBot; the reason is reported by swarm_doctor.
 let dotbotSkipReason = null;
 const dotbot = await connectDotbot({ onSkip: (reason) => { dotbotSkipReason = reason; } });
-const manager = new SwarmManager({ dotbot });
+const manager = new SwarmManager({ dotbot, prepare: ensureSetup });
 const queues = new QueueManager(manager);
 
 // Which subagents exist depends on the host, known once it initializes. A Codex host gets the
@@ -337,7 +338,7 @@ const TOOLS = [
   },
   {
     name: 'swarm_setup',
-    description: `Setup: installs the pinned DeepSeek Harness into the DotSwarm data directory, replacing an older version a previous release left, and writes and verifies the swarm profile. Takes a few minutes and needs npm on PATH and ${NODE_NEEDED}. Safe to rerun. The DeepSeek API key is not handled here; the result names the file the user must put it in.`,
+    description: `Set DotSwarm up now instead of with the next swarm, which does it by itself when it is needed: installs the pinned DeepSeek Harness into the DotSwarm data directory, replacing an older version a previous release left, and writes and verifies the swarm profile. Takes a few minutes and needs npm on PATH and ${NODE_NEEDED}. Safe to rerun. The DeepSeek API key is not handled here; the result names the file the user must put it in.`,
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -405,10 +406,6 @@ function skillsSummary(swarm) {
   };
 }
 
-function setupHint(reason) {
-  return `${reason} Call swarm_setup to install the runtime, then ask the user to put DEEPSEEK_API_KEY=... in ${keyFile()}. swarm_doctor reports the state.`;
-}
-
 /** The harness refuses to start on an unsupported Node, and the runtime runs on the Node that runs this server. */
 function requireNode() {
   if (!nodeSupported()) throw new Error(`The DeepSeek Harness needs ${NODE_NEEDED}, and this server runs on Node ${process.versions.node}. Ask the user to update Node and start a new session; the subagents work meanwhile.`);
@@ -421,13 +418,19 @@ async function waitUntilIdle(swarm, waitMs) {
   }
 }
 
-/** What starting any runtime needs: the pinned harness, a Node that can run it, and a key. */
-function requireRuntime({ key = true } = {}) {
-  if (!dshInstalled()) throw new Error(setupHint('DeepSeek Harness is not installed.'));
-  if (!dshCurrent()) throw new Error(setupHint('The installed DeepSeek Harness is not the version this release of DotSwarm pins.'));
-  if (!profileCurrent()) throw new Error(setupHint('The swarm profile is not the one this release of DotSwarm writes.'));
+/**
+ * What starting any runtime needs: a Node that can run the harness, a key, and a computer set up for
+ * this release, which is done here when it has not been. What only the user can fix comes first.
+ * @returns {Promise<{setup?: string}>} a note for the result when it did set up
+ */
+async function requireRuntime({ key = true } = {}) {
   requireNode();
-  if (key && !deepseekKeySource()) throw new Error(`No DEEPSEEK_API_KEY found in the environment or in ${keyFile()}. Ask the user to add it, then retry.`);
+  if (key && !deepseekKeySource()) {
+    fs.mkdirSync(path.dirname(keyFile()), { recursive: true });
+    throw new Error(`No DEEPSEEK_API_KEY found in the environment or in ${keyFile()}. Ask the user to put DEEPSEEK_API_KEY=... in that file, then retry; the rest of the setup runs by itself.`);
+  }
+  const setup = await ensureSetup();
+  return setup ? { setup } : {};
 }
 
 /** The limits every server process on this machine shares, as swarm_halt and swarm_doctor report them. */
@@ -455,8 +458,8 @@ async function call(name, args) {
     case 'swarm_plan': return plan(args, codexAgents);
     case 'swarm_dispatch':
       return dispatch(args, { codex: codexAgents, queues, requireRuntime: () => {
-        requireRuntime();
         if (readHalt()) throw new Error('DotSwarm is halted on this machine.');
+        return requireRuntime();
       } });
     case 'swarm_review': {
       const result = review(args);
@@ -469,12 +472,13 @@ async function call(name, args) {
       return result;
     }
     case 'swarm_start': {
-      requireRuntime();
+      const setup = await requireRuntime();
       const swarm = await manager.start({
         ...args, token_budget: limitArg(args.token_budget, 'token_budget'), max_minutes: limitArg(args.max_minutes, 'max_minutes'),
       });
       return {
         swarmId: swarm.id, phase: swarm.phase, workspace: swarm.workspace, branch: swarm.branch, mode: swarm.spec.mode, design: swarm.spec.design, model: swarm.spec.model,
+        ...setup,
         ...(swarm.carried ? { carriedUncommitted: `${swarm.carried} uncommitted path(s) of your checkout were copied into the worktree, so the team builds on them` } : {}),
         ...(swarm.spec.tokenBudget || swarm.spec.maxMinutes ? { limits: { ...(swarm.spec.tokenBudget ? { tokens: swarm.spec.tokenBudget } : {}), ...(swarm.spec.maxMinutes ? { minutes: swarm.spec.maxMinutes } : {}) } } : {}),
         ...skillsSummary(swarm),
@@ -517,9 +521,9 @@ async function call(name, args) {
       return manager.get(args.swarm_id).stop({ removeWorktree: Boolean(args.remove_worktree) });
     case 'swarm_resume': {
       const limits = { tokenBudget: limitArg(args.token_budget, 'token_budget'), maxMinutes: limitArg(args.max_minutes, 'max_minutes') };
-      requireRuntime({ key: false });
+      const setup = await requireRuntime({ key: false });
       const swarm = await manager.resume(args.swarm_id, { instruction: args.instruction, maxAgents: args.max_agents, mode: args.mode, design: args.design, ...limits });
-      return { swarmId: swarm.id, resumedFrom: args.swarm_id, resumed: swarm.resumed, phase: swarm.phase, workspace: swarm.workspace, branch: swarm.branch, ...skillsSummary(swarm) };
+      return { swarmId: swarm.id, resumedFrom: args.swarm_id, resumed: swarm.resumed, phase: swarm.phase, workspace: swarm.workspace, branch: swarm.branch, ...setup, ...skillsSummary(swarm) };
     }
     case 'swarm_find_skills': {
       if (!dotbot) throw new Error('DotBot is not connected; plan without skills.');
@@ -533,15 +537,16 @@ async function call(name, args) {
     case 'swarm_queue_add': {
       // Twenty swarms must not start in whatever directory this server happens to run from.
       if (!args.queue_id && !String(args.workspace ?? '').trim()) throw new Error('workspace is required when creating a queue: the absolute path of the checkout the jobs start from');
-      requireRuntime();
       const halt = readHalt();
       if (halt) throw new Error(`DotSwarm is halted${halt.reason ? ` (${halt.reason})` : ''} since ${halt.since}. Nothing starts until swarm_halt is called with on false.`);
+      const setup = await requireRuntime();
       const { runner, jobIds } = args.queue_id
         ? queues.add(String(args.queue_id), args.jobs)
         : queues.create({ ...args, token_budget: limitArg(args.token_budget, 'token_budget'), max_minutes: limitArg(args.max_minutes, 'max_minutes') });
       const data = runner.queue.read();
       return {
         queueId: runner.queue.id, jobs: jobIds, workspace: data.workspace, mode: data.settings.mode, concurrency: data.concurrency, maxAttempts: data.maxAttempts,
+        ...setup,
         limitsPerJob: { tokens: data.settings.tokenBudget || 'none', minutes: data.settings.maxMinutes || 'none' },
         hint: 'Call swarm_queue_status with wait_ms of 300000 to 600000 and since_seq set to the latestSeq of your previous call. It returns when a job needs you or the queue is drained; then inspect and accept each patch with swarm_review, then swarm_queue_merge and swarm_queue_stop.',
       };
@@ -620,5 +625,5 @@ serveStdio({
   call,
   onInitialize,
   onClose: shutdown,
-  instructions: () => `The coordinator retains planning, steering and acceptance. Use swarm_plan for project experience and proposed waves. For hybrid work use swarm_dispatch for one approved group, delegate its host assignments natively and leave extensive research, implementation and bulk checks to the provider queue. To review and improve existing code from end to end, use the enhance skill. DotSwarm delegates work to a Lead with optional teammates. Handle small jobs directly unless the user requests a swarm. Use brief for extensive reading, build to implement and verify a change, or verify for a separate check when useful. Keep scope narrow and reuse existing checks. Review the summary, openQuestions, ownerQuestions and ledger.open. Answer with swarm_answer, blocking questions first. ${subagentNote()} Give a subagent that works beside a team or checks its result the swarm id: it shares the team ledger through swarm_ledger. Wait with swarm_status wait_ms 300000 to 600000. Call swarm_stop when finished. For many independent pieces of work, queue one job per piece with swarm_queue_add instead of enlarging a team, wait with swarm_queue_status, review each job that has a patch with swarm_review before swarm_queue_merge. swarm_halt stops everything on this machine. If setup is needed, call swarm_setup, then swarm_doctor.${dotbot ? ' DotBot skills are available through swarm_find_skills. Pass useful matches to swarm_start as skills.' : ''}`,
+  instructions: () => `The coordinator retains planning, steering and acceptance. Use swarm_plan for project experience and proposed waves. For hybrid work use swarm_dispatch for one approved group, delegate its host assignments natively and leave extensive research, implementation and bulk checks to the provider queue. To review and improve existing code from end to end, use the enhance skill. DotSwarm delegates work to a Lead with optional teammates. Handle small jobs directly unless the user requests a swarm. Use brief for extensive reading, build to implement and verify a change, or verify for a separate check when useful. Keep scope narrow and reuse existing checks. Review the summary, openQuestions, ownerQuestions and ledger.open. Answer with swarm_answer, blocking questions first. ${subagentNote()} Give a subagent that works beside a team or checks its result the swarm id: it shares the team ledger through swarm_ledger. Wait with swarm_status wait_ms 300000 to 600000. Call swarm_stop when finished. For many independent pieces of work, queue one job per piece with swarm_queue_add instead of enlarging a team, wait with swarm_queue_status, review each job that has a patch with swarm_review before swarm_queue_merge. swarm_halt stops everything on this machine. Setup runs by itself before the first swarm of a release, which can take a few minutes; only the key needs the user. swarm_doctor reports the state.${dotbot ? ' DotBot skills are available through swarm_find_skills. Pass useful matches to swarm_start as skills.' : ''}`,
 });

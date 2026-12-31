@@ -7,6 +7,9 @@ import { controlDir, maxSwarms } from './config.mjs';
 import { readJson, withLock, writeJsonAtomic } from './lock.mjs';
 
 const SLOT_STALE_MS = 120_000;
+const SETUP_HEARTBEAT_MS = 20_000;
+// Longer than the npm install a setup may be waiting for.
+const SETUP_WAIT_MS = 16 * 60_000;
 // A rate limit holds new work for 20 seconds, doubling each time it recurs, to 160 at most.
 const RATE_HOLD_MS = 20_000;
 // An empty balance holds it for 10 minutes, then 20, then 30: someone has to top the account up.
@@ -112,6 +115,59 @@ export function renewSlot(id) {
 export function releaseSlot(id) {
   if (!mine.delete(id)) return;
   try { fs.rmSync(path.join(slotsDir(), `${id}.json`), { force: true }); } catch { /* it goes stale on its own */ }
+}
+
+// ---- Setup ----
+
+const setupFile = () => path.join(controlDir(), 'setup.json');
+let settingUp = false;
+
+function claimLive(claim, now = Date.now()) {
+  if (!claim) return false;
+  if (claim.pid === process.pid) return settingUp;
+  return now - Date.parse(claim.heartbeatAt) < SLOT_STALE_MS && pidAlive(claim.pid);
+}
+
+function updateSetup(change) {
+  fs.mkdirSync(controlDir(), { recursive: true });
+  return withLock(setupFile(), () => {
+    const next = change(readJson(setupFile(), {}));
+    if (next) writeJsonAtomic(setupFile(), next);
+    return Boolean(next);
+  }, { strict: true });
+}
+
+/** The release that last finished setting this computer up, and whether a setup is under way. */
+export function readSetup() {
+  const saved = readJson(setupFile(), {});
+  return { release: saved.release ?? null, busy: claimLive(saved.claim) };
+}
+
+/** Record the release whose setup is complete, or null while it is being changed. */
+export function setSetupRelease(release) {
+  updateSetup((saved) => ({ ...saved, release }));
+}
+
+/** Run fn as the only setup on this computer, after any other one has finished. */
+export async function withSetup(fn) {
+  const claim = () => ({ pid: process.pid, heartbeatAt: iso(Date.now()) });
+  const deadline = Date.now() + SETUP_WAIT_MS;
+  while (!updateSetup((saved) => (claimLive(saved.claim) ? null : { ...saved, claim: claim() }))) {
+    if (Date.now() > deadline) throw new Error('another session is still setting DotSwarm up; try again when it has finished');
+    await new Promise((resolve) => { setTimeout(resolve, 500); });
+  }
+  settingUp = true;
+  const beat = setInterval(() => {
+    try { updateSetup((saved) => ({ ...saved, claim: claim() })); } catch { /* the next heartbeat tries again */ }
+  }, SETUP_HEARTBEAT_MS);
+  beat.unref();
+  try {
+    return await fn();
+  } finally {
+    clearInterval(beat);
+    settingUp = false;
+    try { updateSetup(({ claim: _done, ...saved }) => saved); } catch { /* it goes stale on its own */ }
+  }
 }
 
 // ---- Provider hold ----

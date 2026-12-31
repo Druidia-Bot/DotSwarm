@@ -118,7 +118,7 @@ test('with a DotBot client and key the coordinator gets skill search and a skill
   }
 });
 
-test('a swarm does not start on a profile another release wrote', async (t) => {
+test('the first swarm of a release sets the computer up by itself, and a missing key is asked for first', async (t) => {
   const dataHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-server-profile-'));
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -128,6 +128,7 @@ test('a swarm does not start on a profile another release wrote', async (t) => {
       DOTSWARM_HOME: dataHome,
       CODEX_HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-server-profile-home-')),
       DOTSWARM_DSH_BIN: fileURLToPath(new URL('./fixtures/fake-dsh.mjs', import.meta.url)),
+      DEEPSEEK_API_KEY: '',
       DOTSWARM_DOTBOT_CLIENT: '',
       DOTBOT_API_KEY: '',
     },
@@ -135,9 +136,19 @@ test('a swarm does not start on a profile another release wrote', async (t) => {
   const client = new Client({ name: 'test', version: '0' });
   await client.connect(transport);
   t.after(() => client.close());
-  const refused = await client.callTool({ name: 'swarm_start', arguments: { objective: 'x', workspace: dataHome } });
+  const start = () => client.callTool({ name: 'swarm_start', arguments: { objective: 'x', workspace: dataHome } });
+  const refused = await start();
   assert.equal(refused.isError, true);
-  assert.match(refused.content[0].text, /^The swarm profile is not the one this release of DotSwarm writes\. Call swarm_setup/);
+  assert.match(refused.content[0].text, /^No DEEPSEEK_API_KEY found/);
+  const profile = path.join(dataHome, 'dsh-home', 'profiles', 'swarm', 'cordis.patch.yml');
+  assert.equal(fs.existsSync(profile), false);
+  fs.writeFileSync(path.join(dataHome, 'dsh-home', '.env'), 'DEEPSEEK_API_KEY=not-a-real-key\n');
+  const first = JSON.parse((await start()).content[0].text);
+  assert.match(first.setup, /set itself up for release/);
+  assert.ok(fs.existsSync(profile));
+  const second = JSON.parse((await start()).content[0].text);
+  assert.equal(second.setup, undefined, 'once per release');
+  for (const { swarmId } of [first, second]) await client.callTool({ name: 'swarm_stop', arguments: { swarm_id: swarmId } });
 });
 
 test('a host that loads plugin agents itself gets no Codex agents and is told which subagents it has', async () => {

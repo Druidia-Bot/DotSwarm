@@ -1227,9 +1227,11 @@ export function defaultLaunch({ swarm, patchFile }) {
 }
 
 export class SwarmManager {
-  constructor({ launch, dotbot } = {}) {
+  constructor({ launch, dotbot, prepare } = {}) {
     this.swarms = new Map();
     this.launch = launch;
+    /** Awaited before any runtime starts, a queue's jobs included: the server sets the computer up here. */
+    this.prepare = prepare;
     /** Optional DotBot connection; the server sets it once connectDotbot resolves. */
     this.dotbot = dotbot ?? null;
   }
@@ -1322,6 +1324,7 @@ export class SwarmManager {
    */
   async start(input, { parallel, onCreated } = {}) {
     const spec = { ...this.normalizeSpec(input), ...(parallel ? { parallel } : {}) };
+    if (this.prepare) await this.prepare();
     this.#admit(spec.swarmId);
     const swarm = new Swarm(spec, { launch: this.launch, dotbot: this.dotbot });
     this.swarms.set(swarm.id, swarm);
@@ -1344,6 +1347,7 @@ export class SwarmManager {
   async resume(id, { instruction, maxAgents, mode, design, tokenBudget, maxMinutes, onCreated } = {}) {
     const previous = this.get(id);
     if (previous.alive && previous.phase !== 'idle') throw new Error(`swarm ${id} is still running; steer it instead of resuming`);
+    if (this.prepare) await this.prepare();
     // A finished swarm in this same server still holds its idle runtime; end it so one team owns the workspace.
     if (previous.alive) await previous.stop();
     if (!fs.existsSync(previous.workspace)) throw new Error(`the workspace of swarm ${id} no longer exists (${previous.workspace}); start a new swarm instead`);
