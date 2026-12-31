@@ -4,12 +4,13 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { BENIGN_TOOL_ERRORS, DEFAULTS, LIMITS, PROFILE_NAME, dshBin, dshEnv, findingsServerPath, limitOf, oneOf, requireWorkspace, swarmsDir, toPosix, tokenPrices, workDir } from './config.mjs';
-import { acquireSlot, noteProviderTrouble, readHalt, releaseSlot, renewSlot, setHalt } from './control.mjs';
+import { BENIGN_TOOL_ERRORS, DEFAULTS, LIMITS, PROFILE_NAME, dataDir, dshBin, dshEnv, findingsServerPath, limitOf, oneOf, requireWorkspace, swarmsDir, toPosix, tokenPrices } from './config.mjs';
+import { acquireSlot, noteProviderTrouble, pidAlive, readHalt, releaseSlot, renewSlot, setHalt } from './control.mjs';
 import { changedFiles, classifyFiles, ledgerDigest, referencedIds, renderHandoff } from './digest.mjs';
 import { parseSkillRequests } from './dotbot.mjs';
 import { DshClient } from './dsh-client.mjs';
 import { Findings } from './findings.mjs';
+import { readJson, writeJsonAtomic } from './lock.mjs';
 import { briefInReport, buildLeadPrompt, buildPeerPrompt, buildReattachPrompt, buildSteerPrompt, parseReport } from './prompt.mjs';
 import { invalidateReview, recordInterruption, recordResult } from './outcomes.mjs';
 import { outsideScope, sensitivePath } from './planning.mjs';
@@ -19,7 +20,7 @@ const execFileAsync = promisify(execFile);
 
 function newId() {
   const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '').slice(2);
-  return `sw-${stamp}-${randomBytes(2).toString('hex')}`;
+  return `sw-${stamp}-${randomBytes(4).toString('hex')}`;
 }
 
 export async function git(cwd, args) {
@@ -99,22 +100,8 @@ const SWARM_ID = /^sw-[A-Za-z0-9-]+$/;
 
 export function ownerAlive(owner, now = Date.now()) {
   const pid = Number(owner?.pid);
-  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
-  if (!(now - Date.parse(owner.heartbeatAt) < OWNER_STALE_MS)) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === 'EPERM';
-  }
-}
-
-function readJson(file, fallback = null) {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return fallback;
-  }
+  if (pid === process.pid || !(now - Date.parse(owner?.heartbeatAt) < OWNER_STALE_MS)) return false;
+  return pidAlive(pid);
 }
 
 /** Replay a swarm's events.jsonl into a SwarmState, for detached swarms and resume packets. */
@@ -268,14 +255,8 @@ export class Swarm {
     // live swarm from a detached one, and must never see it half written.
     // A runtime that is still starting holds its slot too, and a slow start must not let it go stale.
     if (this.alive || this.phase === 'starting') renewSlot(this.id);
-    const file = path.join(this.dir, 'state.json');
-    const tmp = `${file}.${process.pid}.tmp`;
-    try {
-      fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
-      fs.renameSync(tmp, file);
-    } catch {
-      try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ }
-    }
+    // This also runs from timers and exit handlers, so a write that fails is left to the next one.
+    try { writeJsonAtomic(path.join(this.dir, 'state.json'), state); } catch { /* best effort */ }
   }
 
   /**
@@ -416,13 +397,12 @@ export class Swarm {
         maxTokens: this.spec.maxTokens,
       });
       await this.#abortIfInterrupted();
-      const screensDir = path.join(this.dir, 'screens');
-      if (this.spec.design) fs.mkdirSync(screensDir, { recursive: true });
+      if (this.spec.design) fs.mkdirSync(this.screensDir, { recursive: true });
       const reattached = await this.#reattach();
       const prompt = reattached
         ? buildReattachPrompt({ ...this.spec.resume, maxAgents: this.spec.maxAgents, skills: this.spec.skills, tokenBudget: this.spec.tokenBudget, maxMinutes: this.spec.maxMinutes })
         : buildLeadPrompt({
-          ...this.spec, workspace: this.workspace, isolated: Boolean(this.branch), screensDir: toPosix(screensDir),
+          ...this.spec, workspace: this.workspace, isolated: Boolean(this.branch), screensDir: toPosix(this.screensDir),
           briefPath: toPosix(this.briefPath), notesDir: toPosix(path.join(this.dir, 'notes')),
         });
       fs.writeFileSync(path.join(this.dir, 'lead-prompt.md'), prompt);
@@ -615,7 +595,7 @@ export class Swarm {
     if (!(await isGitRepo(this.spec.workspace))) throw new Error('isolate requires the workspace to be a git repository');
     const root = await git(this.spec.workspace, ['rev-parse', '--show-toplevel']);
     const prefix = await git(this.spec.workspace, ['rev-parse', '--show-prefix']);
-    const worktree = path.join(workDir(), 'worktrees', this.id);
+    const worktree = path.join(dataDir(), 'worktrees', this.id);
     this.branch = `swarm/${this.id}`;
     await git(root, ['worktree', 'add', '-b', this.branch, worktree, 'HEAD']);
     // A worktree starts from HEAD. Bring the checkout's uncommitted work along and commit it on the
@@ -709,9 +689,17 @@ export class Swarm {
     }
   }
 
-  /** Where a brief swarm writes its brief: outside the workspace, next to the ledger. */
+  /**
+   * Where a brief swarm writes its brief: outside the workspace, next to the ledger. A continuation
+   * keeps the place its Lead was first given, for this and for the screens.
+   */
   get briefPath() {
-    return path.join(this.dir, 'brief.md');
+    return this.spec.briefPath ?? path.join(this.dir, 'brief.md');
+  }
+
+  /** Where a design swarm saves its screenshots. */
+  get screensDir() {
+    return this.spec.screensDir ?? path.join(this.dir, 'screens');
   }
 
   /**
@@ -975,8 +963,12 @@ export class Swarm {
   async stop({ removeWorktree = false } = {}) {
     if (this.phase === 'owned-elsewhere') throw new Error(this.#ownedElsewhereNote('stop it'));
     const removed = async () => (removeWorktree ? this.#removeWorktree() : {});
-    if (this.detached) {
+    if (this.phase === 'detached') {
       this.phase = 'stopped';
+      // Not through persist(), which would sign this process as the owner.
+      const file = path.join(this.dir, 'state.json');
+      const saved = readJson(file, {});
+      try { writeJsonAtomic(file, { ...saved, phase: 'stopped', endedAt: saved.endedAt ?? new Date().toISOString() }); } catch { /* best effort */ }
       return { phase: this.phase, note: 'detached swarm marked stopped; its runtime was already gone', ...(await removed()) };
     }
     if (this.phase === 'stopped' || this.phase === 'failed') return { phase: this.phase, ...(await removed()) };
@@ -1015,7 +1007,7 @@ export class Swarm {
       ...(this.phase === 'detached' ? { detached: 'The server that ran this swarm is gone. Status is replayed from its log; use swarm_resume to continue the work.' } : {}),
       ...(this.spec.resume ? { resumedFrom: this.spec.resume.fromSwarmId } : {}),
       mode: this.spec.mode ?? 'build',
-      ...(this.spec.design ? { design: true, screens: toPosix(path.join(this.dir, 'screens')) } : {}),
+      ...(this.spec.design ? { design: true, screens: toPosix(this.screensDir) } : {}),
       ...(this.problem ? { error: this.problem.slice(0, 1500) } : {}),
       ...(this.limitHit ? { stoppedBy: this.limitHit.detail } : {}),
       ...(this.spec.parallel ? { job: `${this.spec.parallel.queueId}/${this.spec.parallel.jobId}` } : {}),
@@ -1048,7 +1040,7 @@ export class Swarm {
     const cap = Math.max(1, Math.min(limit, 50));
     if (scope === 'tasks') {
       return [...s.tasks.values()].filter((t) => t.status !== 'deleted').map((t) => ({
-        ...t, owner: t.ownerId ? s.nameFor(t.ownerId) : null,
+        ...t, owner: t.ownerId ? (t.ownerName ?? s.nameFor(t.ownerId)) : null,
       }));
     }
     if (scope === 'findings') return this.findings.list({ limit: cap });
@@ -1110,8 +1102,8 @@ export class Swarm {
   /** Final screenshots a verify or design swarm saved, so the coordinator views a few by path instead of listing folders. */
   #finalScreens() {
     try {
-      return fs.readdirSync(path.join(this.dir, 'screens')).filter((f) => /-final.png$/i.test(f)).sort()
-        .slice(0, SCREEN_LIST_CAP).map((f) => toPosix(path.join(this.dir, 'screens', f)));
+      return fs.readdirSync(this.screensDir).filter((f) => /-final.png$/i.test(f)).sort()
+        .slice(0, SCREEN_LIST_CAP).map((f) => toPosix(path.join(this.screensDir, f)));
     } catch {
       return [];
     }
@@ -1146,6 +1138,7 @@ export class Swarm {
   }
 
   async result() {
+    if (this.phase === 'owned-elsewhere') throw new Error(this.#ownedElsewhereNote('collect its result'));
     const lead = this.state.lastLeadText();
     const report = parseReport(lead);
     const turns = this.prompts.length;
@@ -1169,7 +1162,7 @@ export class Swarm {
       }
     }
     if (this.branch && !gitInfo) gitInfo = { error: 'The isolated workspace is missing or unreadable' };
-    const screens = this.spec.design ? toPosix(path.join(this.dir, 'screens')) : null;
+    const screens = this.spec.design ? toPosix(this.screensDir) : null;
     const complete = !!report && this.reportReady && this.prompts.length === turns && this.state.lastLeadText() === lead;
     if (complete && briefInReport(this.spec)) {
       // A sandboxed team returns the text. Only this process writes the local artifact.
@@ -1387,6 +1380,10 @@ export class SwarmManager {
       // The previous worktree (or plain workspace) already holds the work; never create another.
       workspace: previous.workspace,
       isolate: false,
+      // A reopened Lead still has these paths in its history.
+      briefPath: previous.briefPath,
+      ...(previous.spec.design ? { screensDir: previous.screensDir } : {}),
+      ...(nextMode === 'brief' ? { briefWords: previousSpec.briefWords ?? DEFAULTS.briefWords } : {}),
       maxAgents: maxAgents ? Math.max(1, Math.min(Number(maxAgents), DEFAULTS.maxAgentsCap)) : previous.spec.maxAgents,
       mode: nextMode,
       design: nextDesign,
@@ -1455,6 +1452,7 @@ export class SwarmManager {
   }
 
   async shutdownAll() {
-    await Promise.all([...this.swarms.values()].map((s) => s.stop().catch(() => {})));
+    // Swarms this server only read from disk are not its to stop.
+    await Promise.all([...this.swarms.values()].filter((s) => !s.detached).map((s) => s.stop().catch(() => {})));
   }
 }

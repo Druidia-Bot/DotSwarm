@@ -14,7 +14,7 @@ const make = (options = {}) => JobQueue.create({ workspace: os.tmpdir(), leaseMs
 
 test('jobs are leased one attempt at a time, in order, and persist on disk', () => {
   const queue = make({ settings: { mode: 'build' }, concurrency: 3 });
-  assert.match(queue.id, /^q-\d{12}-[0-9a-f]{4}$/);
+  assert.match(queue.id, /^q-\d{12}-[0-9a-f]{8}$/);
   assert.deepEqual(queue.add([{ objective: 'one' }, { objective: 'two' }, { objective: 'three' }]), ['j-001', 'j-002', 'j-003']);
   assert.deepEqual(jobCounts(queue.read().jobs), { pending: 3, running: 0, done: 0, failed: 0, cancelled: 0 });
 

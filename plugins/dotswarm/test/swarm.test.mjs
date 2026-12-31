@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 process.env.DOTSWARM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-swarm-test-'));
-const { SwarmManager, attentionReason } = await import('../src/swarm.mjs');
+const { Swarm, SwarmManager, attentionReason } = await import('../src/swarm.mjs');
 const { DshClient } = await import('../src/dsh-client.mjs');
 const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-dsh.mjs');
 
@@ -178,6 +178,7 @@ test('isolation defaults to a worktree for git repos, and swarms persist, detach
   assert.match(second.get(first.id).status().ownedElsewhere, new RegExp(`pid ${process.ppid}`));
   await assert.rejects(second.resume(first.id), /still running in another DotSwarm server process/);
   await assert.rejects(second.get(first.id).steer('x'), /another DotSwarm server process/);
+  await assert.rejects(second.get(first.id).result(), /another DotSwarm server process .*; collect its result from the session that started it/);
   // ...and reads it as detached once that owner's heartbeat goes stale.
   const stale = new Date(Date.now() - 10 * 60_000).toISOString();
   fs.writeFileSync(path.join(first.dir, 'state.json'), JSON.stringify({ ...saved, phase: 'running', owner: { ...liveOwner, heartbeatAt: stale } }));
@@ -529,6 +530,60 @@ test('old swarms on disk are not replayed at startup or by listing, only when on
   assert.equal(manager.swarms.size, 1);
   assert.throws(() => manager.get('sw-000000000000-zzzz'), /unknown swarm .*most recent: .*sw-990101000000-aaaa/);
   assert.throws(() => manager.get('../../etc'), /unknown swarm/);
+});
+
+test('stopping a swarm whose server is gone is written down, and only when someone asks for it', async () => {
+  const { swarmsDir } = await import('../src/config.mjs');
+  const id = 'sw-990102000000-bbbb';
+  const dir = path.join(swarmsDir(), id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'spec.json'), JSON.stringify({ objective: 'x', workspace: os.tmpdir(), maxAgents: 1 }));
+  const owner = { pid: 2 ** 22 + 7, heartbeatAt: new Date().toISOString() };
+  const save = (phase) => fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ id, phase, owner, startedAt: '2026-01-01T00:00:00.000Z', endedAt: null }));
+  save('running');
+  const swarm = Swarm.fromDisk(id);
+  assert.equal(swarm.phase, 'detached');
+  swarm.state.apply({ method: 'session.event', params: { sessionId: 'root', event: { type: 'team/task', data: { task: { id: 'task-1', status: 'completed', ownerId: 'gone', ownerName: 'checker' } } } } });
+  assert.equal(swarm.inspect('tasks')[0].owner, swarm.status().tasks.board[0].owner, 'inspect names the owner the board names');
+
+  // A server that only looked at it says nothing about it when it closes.
+  const looking = new SwarmManager();
+  assert.equal(looking.get(id).phase, 'detached');
+  await looking.shutdownAll();
+  assert.equal(Swarm.summaryFromDisk(id).phase, 'detached');
+
+  assert.equal((await swarm.stop()).phase, 'stopped');
+  assert.equal(Swarm.summaryFromDisk(id).phase, 'stopped');
+  assert.equal(Swarm.fromDisk(id).phase, 'stopped');
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'));
+  assert.ok(Date.parse(saved.endedAt) > 0);
+  assert.deepEqual(saved.owner, owner, 'this process does not sign as its owner');
+
+  // One that failed stays failed.
+  save('failed');
+  await Swarm.fromDisk(id).stop();
+  assert.equal(Swarm.summaryFromDisk(id).phase, 'failed');
+});
+
+test('a continued swarm keeps its brief file, its screens folder and its word budget', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const manager = new SwarmManager({ launch: fakeLaunch('normal') });
+  t.after(() => manager.shutdownAll());
+  const brief = await manager.start({ objective: 'Brief the sources', workspace, mode: 'brief', brief_words: 5000, design: true });
+  assert.equal(await brief.waitForAttention(5000), 'idle');
+  fs.writeFileSync(brief.briefPath, 'one two three four');
+  fs.writeFileSync(path.join(brief.screensDir, 'home-390-final.png'), '');
+  const again = await manager.resume(brief.id, { instruction: 'finish' });
+  assert.deepEqual([again.briefPath, again.screensDir, again.spec.briefWords], [brief.briefPath, brief.screensDir, 5000]);
+  assert.equal(await again.waitForAttention(5000), 'idle');
+  const result = await again.result();
+  assert.equal(result.brief.text, 'one two three four', 'the brief the Lead already wrote is found');
+  assert.equal(result.screenshots.length, 1);
+
+  const build = await manager.start({ objective: 'Build it', workspace, isolate: false });
+  assert.equal(await build.waitForAttention(5000), 'idle');
+  const briefed = await manager.resume(build.id, { mode: 'brief' });
+  assert.equal(briefed.spec.briefWords, 12_000);
 });
 
 test('a token budget is enforced by stopping the runtime, after the Lead was told to wrap up', async (t) => {

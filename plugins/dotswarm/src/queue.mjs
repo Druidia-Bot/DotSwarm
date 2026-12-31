@@ -17,7 +17,7 @@ const iso = (ms) => new Date(ms).toISOString();
 
 function newQueueId() {
   const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '').slice(2);
-  return `q-${stamp}-${randomBytes(2).toString('hex')}`;
+  return `q-${stamp}-${randomBytes(4).toString('hex')}`;
 }
 
 /** Whether the process recorded as driving a queue is still doing so. */

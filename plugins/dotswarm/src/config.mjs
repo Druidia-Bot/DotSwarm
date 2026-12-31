@@ -52,11 +52,6 @@ export function dataDir() {
   return path.join(os.homedir(), '.dotswarm');
 }
 
-/** Alias kept for the swarm and monitor modules. */
-export function workDir() {
-  return dataDir();
-}
-
 export function harnessDir() {
   return path.join(dataDir(), 'harness');
 }
