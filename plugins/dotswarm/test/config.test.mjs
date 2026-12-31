@@ -50,12 +50,18 @@ test('the shipped lockfile is for the pinned harness', () => {
   assert.equal(harnessLockCurrent(), true, 'regenerate harness-lock.json when DSH_VERSION changes');
 });
 
-test('the harness sets the oldest Node a swarm can run on', () => {
-  assert.equal(config.nodeSupported(config.MIN_NODE), true);
-  assert.equal(config.nodeSupported('24.13.1'), true);
-  assert.equal(config.nodeSupported('25.0.0'), true);
-  assert.equal(config.nodeSupported('24.8.9'), false);
-  assert.equal(config.nodeSupported('22.19.0'), false);
+test('the harness sets which Node versions a swarm can run on', () => {
+  for (const version of [...config.NODE_FLOORS, '24.22.4', '24.24.0', '26.14.0', '26.15.1', '27.0.0']) {
+    assert.equal(config.nodeSupported(version), true, version);
+  }
+  for (const version of ['22.22.3', '24.13.1', '24.22.2', '25.9.0', '26.0.0', '26.13.0']) {
+    assert.equal(config.nodeSupported(version), false, version);
+  }
+  const [first, second] = config.NODE_FLOORS;
+  const range = `^${first} || >=${second}`;
+  const engines = (file) => JSON.parse(fs.readFileSync(path.join(config.ROOT, file), 'utf8'));
+  assert.equal(engines('package.json').engines.node, range);
+  assert.equal(engines('harness-lock.json').packages[`node_modules/${config.DSH_PACKAGE}`].engines.node, range, 'the range the pinned harness declares');
 });
 
 test('a harness or profile left by an older release is not taken for the current one', () => {
@@ -90,6 +96,9 @@ test('a harness or profile left by an older release is not taken for the current
     assert.equal(profileManifest().dependencies, undefined, 'nothing to install');
     assert.match(PROFILE_PATCH, /- id: agent-team\n  config:\n    defaultEnabled: true/, 'Team mode is off upstream for new sessions');
     assert.match(PROFILE_PATCH, /- id: session-log-deepseek\n  config:\n    enabled: false/);
+    for (const id of ['progress-updates', 'action-cards', 'creation-recommendations', 'plugin-recommendations', 'tool-cordis']) {
+      assert.ok(PROFILE_PATCH.includes(`- id: ${id}\n  disabled: true\n`), `${id} is for a person at a screen, not a team`);
+    }
     assert.ok(fs.existsSync(config.agentsHome()));
   } finally {
     if (saved !== undefined) process.env.DOTSWARM_DSH_BIN = saved;

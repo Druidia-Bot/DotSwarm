@@ -12,16 +12,16 @@ const { agentsStatus, codexHome, installAgents, MANAGED_MARKER } = agentsModule;
 const agentPath = (name) => path.join(codexHome(), 'agents', `${name}.toml`);
 
 test('setup installs the subagents, refreshes its own, and never touches the user files', () => {
-  assert.deepEqual(agentsStatus().map((a) => a.state), ['missing', 'missing', 'missing', 'missing']);
+  assert.deepEqual(agentsStatus().map((a) => a.state), Array(6).fill('missing'));
 
   const installed = installAgents();
-  assert.deepEqual(installed.map((a) => a.name), ['dotswarm-designer', 'dotswarm-imager', 'dotswarm-reviewer', 'dotswarm-writer']);
-  assert.deepEqual(installed.map((a) => a.state), ['installed', 'installed', 'installed', 'installed']);
+  assert.deepEqual(installed.map((a) => a.name), ['dotswarm-builder', 'dotswarm-designer', 'dotswarm-imager', 'dotswarm-judge', 'dotswarm-reviewer', 'dotswarm-writer']);
+  assert.deepEqual(installed.map((a) => a.state), Array(6).fill('installed'));
   for (const agent of installed) assert.ok(fs.readFileSync(agent.path, 'utf8').startsWith(MANAGED_MARKER));
   assert.match(fs.readFileSync(agentPath('dotswarm-imager'), 'utf8'), /image generation tool/);
 
   // Running setup again changes nothing.
-  assert.deepEqual(installAgents().map((a) => a.state), ['current', 'current', 'current', 'current']);
+  assert.deepEqual(installAgents().map((a) => a.state), Array(6).fill('current'));
 
   // A stale managed copy is refreshed.
   fs.writeFileSync(agentPath('dotswarm-designer'), `${MANAGED_MARKER}\nname = "dotswarm-designer"\n`);
@@ -48,7 +48,7 @@ test('model choices in agents.json are applied and survive a refresh; the files 
     'dotswarm-writer': { model: 'my-model', reasoning_effort: 'medium' },
     'dotswarm-imager': { model: 'bad"\nsandbox_mode = "danger-full-access' },
   }));
-  assert.deepEqual(agentsStatus().map((a) => a.state), ['current', 'current', 'current', 'outdated']);
+  assert.deepEqual(agentsStatus().filter((a) => a.state !== 'current').map((a) => [a.name, a.state]), [['dotswarm-writer', 'outdated']]);
   const writer = installAgents().find((a) => a.name === 'dotswarm-writer');
   assert.deepEqual([writer.state, writer.model], ['updated', 'my-model']);
   const text = fs.readFileSync(agentPath('dotswarm-writer'), 'utf8');
@@ -57,8 +57,21 @@ test('model choices in agents.json are applied and survive a refresh; the files 
   assert.match(text, /^model_reasoning_effort = "medium"$/m);
   assert.match(text, /You are the writer/);
   // Later server starts leave the choice in place, and a value that is not a plain model name is ignored.
-  assert.deepEqual(installAgents().map((a) => a.state), ['current', 'current', 'current', 'current']);
+  assert.deepEqual(installAgents().map((a) => a.state), Array(6).fill('current'));
   assert.match(fs.readFileSync(agentPath('dotswarm-imager'), 'utf8'), /^model = "gpt-6-luna"$/m);
+});
+
+test('the judge and the builder of the enhance skill have the same instructions on both hosts and no swarm tools', () => {
+  const read = (file) => fs.readFileSync(path.join(agentsModule.templatesDir(), file), 'utf8').replace(/\r\n/g, '\n');
+  for (const [name, claude, codex] of [['dotswarm-judge', 'fable', 'gpt-6.3-astra'], ['dotswarm-builder', 'opus', 'gpt-6.2-sol']]) {
+    const [md, toml] = [read(`${name}.md`), read(`${name}.toml`)];
+    const body = md.split(/^---$/m)[2].trim();
+    assert.equal(body, /"""\n([\s\S]*?)\n"""/.exec(toml)[1]);
+    assert.match(md, new RegExp(`^model: ${claude}$`, 'm'));
+    assert.match(toml, new RegExp(`^model = "${codex}"$`, 'm'));
+    assert.doesNotMatch(body, /swarm_/);
+  }
+  assert.match(read('dotswarm-judge.md'), /^tools: Read, Grep, Glob, Bash, Write, Edit$/m, 'the judge starts no agents or swarms');
 });
 
 test('the designer, reviewer and writer share a team ledger on both hosts, and nothing else of the swarm', () => {

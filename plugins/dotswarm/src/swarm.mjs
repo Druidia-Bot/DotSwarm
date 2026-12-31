@@ -10,7 +10,7 @@ import { changedFiles, classifyFiles, ledgerDigest, referencedIds, renderHandoff
 import { parseSkillRequests } from './dotbot.mjs';
 import { DshClient } from './dsh-client.mjs';
 import { Findings } from './findings.mjs';
-import { buildLeadPrompt, buildPeerPrompt, buildReattachPrompt, buildSteerPrompt, parseReport } from './prompt.mjs';
+import { briefInReport, buildLeadPrompt, buildPeerPrompt, buildReattachPrompt, buildSteerPrompt, parseReport } from './prompt.mjs';
 import { invalidateReview, recordInterruption, recordResult } from './outcomes.mjs';
 import { outsideScope, sensitivePath } from './planning.mjs';
 import { SwarmState, providerTrouble } from './swarm-state.mjs';
@@ -1164,8 +1164,8 @@ export class Swarm {
     if (this.branch && !gitInfo) gitInfo = { error: 'The isolated workspace is missing or unreadable' };
     const screens = this.spec.design ? toPosix(path.join(this.dir, 'screens')) : null;
     const complete = !!report && this.reportReady && this.prompts.length === turns && this.state.lastLeadText() === lead;
-    if (complete && this.spec.mode === 'brief' && this.spec.parallel?.hybrid) {
-      // The read-only worker returns text. Only the coordinator writes the local artifact.
+    if (complete && briefInReport(this.spec)) {
+      // A sandboxed team returns the text. Only this process writes the local artifact.
       fs.writeFileSync(this.briefPath, report.changes + '\n');
       report.changes = 'Brief saved to ' + toPosix(this.briefPath);
     }

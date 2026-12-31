@@ -19,9 +19,11 @@ export const VERSION = (() => {
 
 export const PROFILE_NAME = 'swarm';
 export const DSH_PACKAGE = '@deepseek-ai/dsh';
-export const DSH_VERSION = '0.2.2-rc.5';
-// The harness refuses older Node; the runtime is started with the Node that runs this server.
-export const MIN_NODE = '24.9.0';
+export const DSH_VERSION = '0.4.0-rc.2';
+// The harness refuses other Node versions; the runtime is started with the Node that runs this server.
+// Oldest release per supported major, ascending. Majors between them are refused, later ones accepted.
+export const NODE_FLOORS = Object.freeze(['24.22.3', '26.13.1']);
+export const NODE_NEEDED = `Node ${NODE_FLOORS[0]} or a newer 24.x, or Node ${NODE_FLOORS[1]} or newer`;
 
 export const DEFAULTS = Object.freeze({
   provider: 'deepseek-official',
@@ -124,12 +126,11 @@ export function agentsHome() {
 
 /** Whether the Node running this process can run the pinned harness. */
 export function nodeSupported(version = process.versions.node) {
-  const have = version.split('.').map(Number);
-  const need = MIN_NODE.split('.').map(Number);
-  for (let i = 0; i < 3; i += 1) {
-    if ((have[i] ?? 0) !== need[i]) return (have[i] ?? 0) > need[i];
-  }
-  return true;
+  const [major, minor = 0, patch = 0] = version.split('.').map(Number);
+  const floors = NODE_FLOORS.map((floor) => floor.split('.').map(Number));
+  if (major > floors.at(-1)[0]) return true;
+  const floor = floors.find(([m]) => m === major);
+  return Boolean(floor) && (minor > floor[1] || (minor === floor[1] && patch >= floor[2]));
 }
 
 export function profileDir() {

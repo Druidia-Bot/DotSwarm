@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The MCP server the coordinator (the model running the Codex session) talks to.
 // A small set of tools; everything below them is the DeepSeek Harness Agent Teams runtime.
-import { DEFAULTS, LIMITS, MIN_NODE, VERSION, deepseekKeySource, dshCurrent, dshInstalled, keyFile, maxSwarms, nodeSupported } from './config.mjs';
+import { DEFAULTS, LIMITS, NODE_NEEDED, VERSION, deepseekKeySource, dshCurrent, dshInstalled, keyFile, maxSwarms, nodeSupported } from './config.mjs';
 import { clearHalt, clearProviderHold, liveSlots, providerHold, readHalt } from './control.mjs';
 import { agentName, kinds, plan, specialists } from './planning.mjs';
 import { dispatch } from './hybrid.mjs';
@@ -21,7 +21,7 @@ const dotbot = await connectDotbot({ onSkip: (reason) => { dotbotSkipReason = re
 const manager = new SwarmManager({ dotbot });
 const queues = new QueueManager(manager);
 
-// Which subagents exist depends on the host, known once it initializes. A Codex host gets the four
+// Which subagents exist depends on the host, known once it initializes. A Codex host gets the
 // .toml agents copied into its home. The other host loads namespaced plugin agents directly.
 let codexAgents = true;
 
@@ -261,6 +261,7 @@ const TOOLS = [
         context: { type: 'string', description: 'Context packet every job receives: the pattern to follow, constraints, things not to touch.' },
         acceptance_criteria: { type: 'array', items: { type: 'string' }, description: 'Outcomes and commands every job must meet.' },
         mode: { type: 'string', enum: DEFAULTS.modes, description: 'Mode for every job, as in swarm_start (default build). brief jobs each write their own brief; with the default isolate, brief and verify jobs run in place and nothing is merged for them.' },
+        brief_words: { type: 'integer', minimum: 1000, maximum: DEFAULTS.briefWordsCap, description: `Word budget for each brief job's brief (default ${DEFAULTS.briefWords}).` },
         concurrency: { type: 'integer', minimum: 1, maximum: 64, description: `How many jobs run at once (default ${LIMITS.queueConcurrency}). Capped by the machine-wide limit on open runtimes, which swarm_doctor reports. It drops by itself while the provider is rate limiting.` },
         max_attempts: { type: 'integer', minimum: 1, maximum: 5, description: `How many times a job is tried before it is marked failed (default ${LIMITS.queueMaxAttempts}). A retry continues the previous attempt's worktree or checkout when that attempt got as far as its Lead; otherwise the job starts fresh. A job stopped at its token or time limit is not retried.` },
         max_agents: { type: 'integer', minimum: 1, maximum: DEFAULTS.maxAgentsCap, description: `Teammate ceiling per job (default ${DEFAULTS.maxAgents}). Keep it small: the fan-out is the parallelism.` },
@@ -335,7 +336,7 @@ const TOOLS = [
   },
   {
     name: 'swarm_setup',
-    description: `Setup: installs the pinned DeepSeek Harness into the DotSwarm data directory, replacing an older version a previous release left, and writes and verifies the swarm profile. Takes a few minutes and needs npm on PATH and Node ${MIN_NODE} or newer. Safe to rerun. The DeepSeek API key is not handled here; the result names the file the user must put it in.`,
+    description: `Setup: installs the pinned DeepSeek Harness into the DotSwarm data directory, replacing an older version a previous release left, and writes and verifies the swarm profile. Takes a few minutes and needs npm on PATH and ${NODE_NEEDED}. Safe to rerun. The DeepSeek API key is not handled here; the result names the file the user must put it in.`,
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -407,9 +408,9 @@ function setupHint(reason) {
   return `${reason} Call swarm_setup to install the runtime, then ask the user to put DEEPSEEK_API_KEY=... in ${keyFile()}. swarm_doctor reports the state.`;
 }
 
-/** The harness refuses to start on an older Node, and the runtime runs on the Node that runs this server. */
+/** The harness refuses to start on an unsupported Node, and the runtime runs on the Node that runs this server. */
 function requireNode() {
-  if (!nodeSupported()) throw new Error(`The DeepSeek Harness needs Node ${MIN_NODE} or newer and this server runs on Node ${process.versions.node}. Ask the user to update Node and start a new session; the subagents work meanwhile.`);
+  if (!nodeSupported()) throw new Error(`The DeepSeek Harness needs ${NODE_NEEDED}, and this server runs on Node ${process.versions.node}. Ask the user to update Node and start a new session; the subagents work meanwhile.`);
 }
 
 async function waitUntilIdle(swarm, waitMs) {
@@ -621,5 +622,5 @@ serveStdio({
   call,
   onInitialize,
   onClose: shutdown,
-  instructions: () => `The coordinator retains planning, steering and acceptance. Use swarm_plan for project experience and proposed waves. For hybrid work use swarm_dispatch for one approved group, delegate its host assignments natively and leave extensive research, implementation and bulk checks to the provider queue. DotSwarm delegates work to a Lead with optional teammates. Handle small jobs directly unless the user requests a swarm. Use brief for extensive reading, build to implement and verify a change, or verify for a separate check when useful. Keep scope narrow and reuse existing checks. Review the summary, openQuestions, ownerQuestions and ledger.open. Answer with swarm_answer, blocking questions first. ${subagentNote()} Give a subagent that works beside a team or checks its result the swarm id: it shares the team ledger through swarm_ledger. Wait with swarm_status wait_ms 300000 to 600000. Call swarm_stop when finished. For many independent pieces of work, queue one job per piece with swarm_queue_add instead of enlarging a team, wait with swarm_queue_status, review each job that has a patch with swarm_review before swarm_queue_merge. swarm_halt stops everything on this machine. If setup is needed, call swarm_setup, then swarm_doctor.${dotbot ? ' DotBot skills are available through swarm_find_skills. Pass useful matches to swarm_start as skills.' : ''}`,
+  instructions: () => `The coordinator retains planning, steering and acceptance. Use swarm_plan for project experience and proposed waves. For hybrid work use swarm_dispatch for one approved group, delegate its host assignments natively and leave extensive research, implementation and bulk checks to the provider queue. To review and improve existing code from end to end, use the enhance skill. DotSwarm delegates work to a Lead with optional teammates. Handle small jobs directly unless the user requests a swarm. Use brief for extensive reading, build to implement and verify a change, or verify for a separate check when useful. Keep scope narrow and reuse existing checks. Review the summary, openQuestions, ownerQuestions and ledger.open. Answer with swarm_answer, blocking questions first. ${subagentNote()} Give a subagent that works beside a team or checks its result the swarm id: it shares the team ledger through swarm_ledger. Wait with swarm_status wait_ms 300000 to 600000. Call swarm_stop when finished. For many independent pieces of work, queue one job per piece with swarm_queue_add instead of enlarging a team, wait with swarm_queue_status, review each job that has a patch with swarm_review before swarm_queue_merge. swarm_halt stops everything on this machine. If setup is needed, call swarm_setup, then swarm_doctor.${dotbot ? ' DotBot skills are available through swarm_find_skills. Pass useful matches to swarm_start as skills.' : ''}`,
 });

@@ -9,7 +9,7 @@ if ! command -v git >/dev/null 2>&1; then
   exit 1
 fi
 if ! command -v node >/dev/null 2>&1; then
-  echo 'Node.js 24.9 or newer is required to run DotSwarm. Install it from https://nodejs.org and rerun.'
+  echo 'Node.js 24.22.3 or a newer 24.x, or Node.js 26.13.1 or newer, is required to run DotSwarm. Install it from https://nodejs.org and rerun.'
   exit 1
 fi
 

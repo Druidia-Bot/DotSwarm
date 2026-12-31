@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import {
-  DEFAULTS, DSH_PACKAGE, DSH_VERSION, MIN_NODE, dataDir, deepseekKeySource, dshBin, dshCurrent, dshHome,
+  DEFAULTS, DSH_PACKAGE, DSH_VERSION, NODE_NEEDED, dataDir, deepseekKeySource, dshBin, dshCurrent, dshHome,
   dshInstalled, harnessDir, harnessLockFile, installedDshVersion, keyFile, maxSwarms, nodeSupported, profileDir, withheldEnvNames,
 } from './config.mjs';
 import { liveSlots, readHalt } from './control.mjs';
@@ -73,7 +73,7 @@ export async function runSetup({ reinstall = false, agents: withAgents = true, l
         agents.map((a) => `${a.name} (${a.model}): ${a.state}`).join(', '));
     }
 
-    if (!nodeSupported()) throw new Error(`the DeepSeek Harness needs Node ${MIN_NODE} or newer; this server runs on Node ${process.versions.node}. Update Node, restart the session, and run setup again`);
+    if (!nodeSupported()) throw new Error(`the DeepSeek Harness needs ${NODE_NEEDED}; this server runs on Node ${process.versions.node}. Update Node, restart the session, and run setup again`);
     let locked = null;
     if (!dshCurrent() || (reinstall && !process.env.DOTSWARM_DSH_BIN)) {
       const had = installedDshVersion();
@@ -105,7 +105,7 @@ export async function runSetup({ reinstall = false, agents: withAgents = true, l
 export async function runDoctor({ agents: withAgents = true } = {}) {
   const checks = [];
   const check = (label, ok, detail = '') => checks.push({ label, ok, ...(detail ? { detail } : {}) });
-  check(`node ${process.versions.node}`, nodeSupported(), nodeSupported() ? '' : `the DeepSeek Harness needs ${MIN_NODE} or newer`);
+  check(`node ${process.versions.node}`, nodeSupported(), nodeSupported() ? '' : `the DeepSeek Harness needs ${NODE_NEEDED}`);
   check(`dsh executable`, dshInstalled(), dshInstalled() ? dshBin() : 'run swarm_setup');
   if (dshInstalled()) {
     const v = await runDsh(['--version'], { timeout: 60_000 });
@@ -117,7 +117,7 @@ export async function runDoctor({ agents: withAgents = true } = {}) {
   check('swarm profile is the one this release writes', profileCurrent(), profileCurrent() ? profileDir() : 'run swarm_setup');
   if (withAgents) {
     const agents = agentsStatus();
-    check('Codex subagents (designer, imager, writer)', agents.every((a) => a.state !== 'missing'),
+    check('Codex subagents', agents.every((a) => a.state !== 'missing'),
       agents.length ? agents.map((a) => `${a.name} (${a.model}): ${a.state}`).join(', ') : 'no templates found; reinstall the plugin');
   }
   const withheld = withheldEnvNames();

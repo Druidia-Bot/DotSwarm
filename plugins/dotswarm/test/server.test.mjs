@@ -82,7 +82,7 @@ test('the Codex plugin launcher starts the MCP server, installs the subagents, a
 
   // Starting the server is enough to get the subagents; swarm_setup is only for the DeepSeek side.
   assert.deepEqual(fs.readdirSync(path.join(codexHome, 'agents')).sort(),
-    ['dotswarm-designer.toml', 'dotswarm-imager.toml', 'dotswarm-reviewer.toml', 'dotswarm-writer.toml']);
+    ['builder', 'designer', 'imager', 'judge', 'reviewer', 'writer'].map((name) => `dotswarm-${name}.toml`));
 });
 
 test('with a DotBot client and key the coordinator gets skill search and a skills argument', async () => {
@@ -150,8 +150,8 @@ test('a host that loads plugin agents itself gets no Codex agents and is told wh
   } finally {
     await client.close();
   }
-  // The same reviewer, designer and writer ship as plugin agents for this host.
-  for (const name of ['dotswarm-designer', 'dotswarm-reviewer', 'dotswarm-writer']) {
+  // The same agents, without the imager, ship as plugin agents for this host.
+  for (const name of ['dotswarm-builder', 'dotswarm-designer', 'dotswarm-judge', 'dotswarm-reviewer', 'dotswarm-writer']) {
     const text = fs.readFileSync(path.join(ROOT, 'agents', `${name}.md`), 'utf8');
     assert.ok(text.replace(/\r\n/g, '\n').startsWith(`---\nname: ${name}\ndescription: "`), 'front matter names the agent and quotes its description');
     assert.match(text, /^model: [a-z]+$/m);
@@ -159,8 +159,23 @@ test('a host that loads plugin agents itself gets no Codex agents and is told wh
 });
 
 test('the skill front matter is valid YAML for every host', () => {
-  const text = fs.readFileSync(path.join(ROOT, 'skills', 'swarm', 'SKILL.md'), 'utf8');
-  const description = /^description: (.*)$/m.exec(text)[1].trim();
-  // An unquoted value containing ": " is a YAML error, and a host then drops the whole front matter.
-  assert.ok(description.startsWith('"') && description.endsWith('"') && !description.slice(1, -1).includes('"'));
+  const skills = fs.readdirSync(path.join(ROOT, 'skills'));
+  assert.deepEqual(skills.sort(), ['enhance', 'swarm']);
+  for (const skill of skills) {
+    const text = fs.readFileSync(path.join(ROOT, 'skills', skill, 'SKILL.md'), 'utf8');
+    assert.equal(/^name: (.*)$/m.exec(text)[1].trim(), skill);
+    const description = /^description: (.*)$/m.exec(text)[1].trim();
+    // An unquoted value containing ": " is a YAML error, and a host then drops the whole front matter.
+    assert.ok(description.startsWith('"') && description.endsWith('"') && !description.slice(1, -1).includes('"'));
+  }
+});
+
+test('the enhance skill names only agents and queue settings that exist', () => {
+  const text = fs.readFileSync(path.join(ROOT, 'skills', 'enhance', 'SKILL.md'), 'utf8');
+  for (const [, name] of text.matchAll(/(dotswarm-[a-z]+)/g)) assert.ok(fs.existsSync(path.join(ROOT, 'agents', `${name}.md`)), name);
+  const queue = /name: 'swarm_queue_add'[\s\S]*?name: 'swarm_queue_status'/.exec(fs.readFileSync(path.join(ROOT, 'src', 'server.mjs'), 'utf8'))[0];
+  for (const setting of ['mode', 'permission_mode', 'reasoning_effort', 'brief_words', 'concurrency', 'max_minutes', 'context', 'acceptance_criteria']) {
+    assert.ok(text.includes(`\`${setting}\``), setting);
+    assert.match(queue, new RegExp(`\\b${setting}: \\{`), setting);
+  }
 });

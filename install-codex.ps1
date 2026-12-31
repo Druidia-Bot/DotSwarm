@@ -7,7 +7,7 @@ if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
   return
 }
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-  Write-Host 'Node.js 24.9 or newer is required to run DotSwarm. Install it from https://nodejs.org and rerun.' -ForegroundColor Yellow
+  Write-Host 'Node.js 24.22.3 or a newer 24.x, or Node.js 26.13.1 or newer, is required to run DotSwarm. Install it from https://nodejs.org and rerun.' -ForegroundColor Yellow
   return
 }
 

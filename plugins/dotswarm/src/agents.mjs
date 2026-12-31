@@ -1,8 +1,9 @@
 // Codex subagents that pair with swarms: the designer (taste), the imager (image generation,
-// which the DeepSeek harness cannot do), the reviewer and the writer.
+// which the DeepSeek harness cannot do), the reviewer and the writer, and the judge and the builder
+// of the enhance skill.
 // A Codex plugin cannot ship agents directly, so the server copies the .toml templates into the
-// Codex home. The .md files beside them are the same designer, reviewer and writer for a host that loads
-// plugin agents itself.
+// Codex home. The .md files beside them are the same agents, without the imager, for a host that
+// loads plugin agents itself.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

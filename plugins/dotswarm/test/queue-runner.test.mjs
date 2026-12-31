@@ -633,6 +633,20 @@ test('hybrid dispatch isolates the approved edits and keeps specialist context o
   await runner.stop({ removeWorktrees: 'all' });
 });
 
+test('read-only brief jobs return their brief for the server to save, within the word budget of the queue', async (t) => {
+  const { queues, swarms } = fleet(t);
+  const { dir: workspace } = tempGitRepo();
+  const { runner } = queues.create({ workspace, mode: 'brief', permission_mode: 'read-only', brief_words: 4000, jobs: [{ objective: 'Review the code' }] });
+  assert.equal(await runner.waitForAttention(30000), 'drained');
+  const [job] = runner.queue.read().jobs;
+  const swarm = swarms.get(job.result.swarmId);
+  assert.equal(swarm.spec.briefWords, 4000);
+  assert.match(read(swarm.dir, 'lead-prompt.md'), /at most 4000 words/);
+  assert.ok(job.result.brief.endsWith('/brief.md'));
+  assert.equal(read(swarm.dir, 'brief.md'), '### Findings\nVerified from README.md:1.\n');
+  await runner.stop();
+});
+
 test('hybrid verification and briefs run read-only alongside a native review', async (t) => {
   const { dispatch } = await import('../src/hybrid.mjs');
   const { queues, swarms } = fleet(t);

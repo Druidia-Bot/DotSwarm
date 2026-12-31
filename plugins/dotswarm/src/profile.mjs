@@ -27,6 +27,18 @@ export const PROFILE_PATCH = `# DotSwarm profile layer. The per-swarm patch adds
 - id: tool-subagent-control
   config:
     interrupt: true
+# Parts of the shipped bundles meant for a person at a screen: progress notes to the user, offers
+# to build pages or install plugins, and the tool for inspecting the harness itself.
+- id: progress-updates
+  disabled: true
+- id: action-cards
+  disabled: true
+- id: creation-recommendations
+  disabled: true
+- id: plugin-recommendations
+  disabled: true
+- id: tool-cordis
+  disabled: true
 `;
 
 export function profileManifest() {

@@ -61,6 +61,7 @@ export function normalizeQueue(input) {
       ...(input.model ? { model: String(input.model) } : {}),
       ...(input.reasoning_effort ? { reasoningEffort: String(input.reasoning_effort) } : {}),
       ...(input.max_tokens ? { maxTokens: Number(input.max_tokens) } : {}),
+      ...(input.brief_words ? { briefWords: Number(input.brief_words) } : {}),
       ...(input.context ? { context: String(input.context) } : {}),
       ...(criteria.length ? { acceptanceCriteria: criteria } : {}),
       // A queue runs unattended, so its jobs are capped unless the caller lifts the cap with 0.
@@ -85,6 +86,7 @@ function jobInput(data, job) {
     model: s.model,
     reasoning_effort: s.reasoningEffort,
     max_tokens: s.maxTokens,
+    brief_words: s.briefWords,
     token_budget: s.tokenBudget,
     max_minutes: s.maxMinutes,
   };
