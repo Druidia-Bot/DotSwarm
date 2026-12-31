@@ -1,6 +1,6 @@
 {
   "name": "dotswarm",
-  "version": "1.14.0",
+  "version": "1.14.1",
   "private": true,
   "type": "module",
   "description": "Codex and Claude Code coordinate native specialists and DeepSeek workers.",
