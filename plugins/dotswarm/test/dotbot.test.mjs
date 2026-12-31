@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { connectDotbot, dotbotClientCandidates, parseSkillRequests } from '../src/dotbot.mjs';
+import { tempDir } from './tmp.mjs';
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-dotbot-client.mjs');
 const fakeEnv = (extra = {}) => ({ DOTSWARM_DOTBOT_CLIENT: FAKE, DOTBOT_API_KEY: 'dot_test', ...extra });
@@ -30,7 +30,7 @@ test('without a client or a key DotBot stays off and says why', async () => {
   assert.match(r.reasons[0], /lacks createApi/);
 
   // A client that throws while loading.
-  const broken = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dotbot-broken-')), 'index.mjs');
+  const broken = path.join(tempDir('dotbot-broken-'), 'index.mjs');
   fs.writeFileSync(broken, 'throw new Error("boom");\n');
   r = await connect({ DOTSWARM_DOTBOT_CLIENT: path.dirname(broken), DOTBOT_API_KEY: 'dot_test' });
   assert.equal(r.dotbot, null);
@@ -62,7 +62,7 @@ test('searches every work unit in parallel and turns failures and timeouts into 
 
 test('loads skills into a directory and reports each failure without throwing', async () => {
   const { dotbot } = await connect(fakeEnv());
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dotbot-load-'));
+  const dir = tempDir('dotbot-load-');
   const { loaded, failed } = await dotbot.loadSkills(
     [{ id: 'fixture-alpha', unit: 'greeting' }, { id: 'missing-skill' }, { id: 'tampered', unit: 'x' }],
     { dir, idempotencyPrefix: 'dotswarm:sw-test' },

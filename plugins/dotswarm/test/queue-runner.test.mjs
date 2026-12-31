@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { tempDir } from './tmp.mjs';
 
-process.env.DOTSWARM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-test-'));
+process.env.DOTSWARM_HOME = tempDir('dotswarm-runner-test-');
 for (const name of ['DOTSWARM_MAX_SWARMS', 'DOTSWARM_TOKEN_BUDGET', 'DOTSWARM_MAX_MINUTES']) delete process.env[name];
 const { review } = await import('../src/outcomes.mjs');
 function acceptPatches(runner) {
@@ -44,7 +45,7 @@ function fleet(t, pick = () => 'normal', options = {}) {
 }
 
 function tempGitRepo() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-repo-'));
+  const dir = tempDir('dotswarm-runner-repo-');
   const run = (args) => execFileSync('git', args, { cwd: dir, windowsHide: true, stdio: 'pipe' }).toString();
   run(['init', '-q']);
   run(['config', 'user.email', 't@example.com']);
@@ -186,7 +187,7 @@ test('a job whose swarm dies is put back and continued in its worktree; one that
 });
 
 test('a Lead that stops without its report is sent back to finish, and a job over its token limit is not retried', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
+  const workspace = tempDir('dotswarm-runner-ws-');
   const { queues } = fleet(t, (n) => (n === 1 ? 'no-report' : 'normal'));
   const { runner } = queues.create({ workspace, concurrency: 1, jobs: [{ objective: 'x' }] });
   assert.equal(await runner.waitForAttention(30_000), 'drained');
@@ -208,7 +209,7 @@ test('a Lead that stops without its report is sent back to finish, and a job ove
 });
 
 test('an empty balance pauses the queue instead of burning its jobs\' attempts', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
+  const workspace = tempDir('dotswarm-runner-ws-');
   const { queues } = fleet(t, () => 'quota');
   const { runner } = queues.create({ workspace, concurrency: 2, jobs: [{ objective: 'a' }, { objective: 'b' }, { objective: 'c' }] });
   assert.equal(await runner.waitForAttention(30_000), 'provider-quota');
@@ -231,7 +232,7 @@ test('an empty balance pauses the queue instead of burning its jobs\' attempts',
 });
 
 test('a queue wait returns at once while a member of a running job is stopped on a question', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
+  const workspace = tempDir('dotswarm-runner-ws-');
   const { queues } = fleet(t, () => 'ask');
   const { runner } = queues.create({ workspace, jobs: [{ objective: 'x' }] });
   assert.ok(await until(() => runner.status().questions.length === 2), 'both questions are open before the wait starts');
@@ -239,7 +240,7 @@ test('a queue wait returns at once while a member of a running job is stopped on
 });
 
 test('a rate limit one swarm reports slows every queue down', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
+  const workspace = tempDir('dotswarm-runner-ws-');
   const { queues } = fleet(t, () => 'rate-limit');
   const { runner } = queues.create({ workspace, concurrency: 4, jobs: [{ objective: 'a' }] });
   assert.equal(await runner.waitForAttention(30_000), 'drained', 'the harness retried and the job finished');
@@ -250,7 +251,7 @@ test('a rate limit one swarm reports slows every queue down', async (t) => {
 });
 
 test('a queue whose server process died is taken over: its interrupted jobs go back in and finish', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
+  const workspace = tempDir('dotswarm-runner-ws-');
   // As the dead process left it: one job leased by a driver that no longer exists, one not started.
   const queue = JobQueue.create({ workspace, ...normalizeQueue({ workspace }) });
   queue.add([{ objective: 'was running' }, { objective: 'not started' }]);
@@ -287,7 +288,7 @@ test('a queue whose server process died is taken over: its interrupted jobs go b
 });
 
 test('a halt stops every running job at no cost in attempts, and the queue carries on when it is lifted', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
+  const workspace = tempDir('dotswarm-runner-ws-');
   const { swarms, queues } = fleet(t, () => 'hold');
   const { runner } = queues.create({ workspace, concurrency: 2, jobs: [{ objective: 'a' }, { objective: 'b' }, { objective: 'c' }] });
   while ([...runner.running.values()].filter((run) => run.swarm).length < 2) await new Promise((resolve) => runner.once('change', resolve));
@@ -316,7 +317,7 @@ test('a halt stops every running job at no cost in attempts, and the queue carri
 });
 
 test('a job whose result cannot be collected still stops its swarm and releases the machine slot', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
+  const workspace = tempDir('dotswarm-runner-ws-');
   const { swarms, queues } = fleet(t);
   const { runner } = queues.create({ workspace, concurrency: 1, max_attempts: 1, jobs: [{ objective: 'x' }] });
   let patched = false;
@@ -337,7 +338,7 @@ test('a job whose result cannot be collected still stops its swarm and releases 
 });
 
 test('a job whose start fails while another job is stopping is cancelled, not left pending in a stopped queue', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
+  const workspace = tempDir('dotswarm-runner-ws-');
   const swarms = new SwarmManager({ launch: ({ swarm, patchFile }) => {
     const second = swarm.spec.objective === 'second';
     const client = new DshClient({
@@ -384,7 +385,7 @@ test('stopping with removeWorktrees removes the worktree of a job whose start is
 });
 
 test('a runner that steps aside hands its leased jobs back instead of leaving them leased', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
+  const workspace = tempDir('dotswarm-runner-ws-');
   const { queues } = fleet(t, () => 'hold', { beatMs: 50 });
   const { runner } = queues.create({ workspace, concurrency: 1, jobs: [{ objective: 'a' }] });
   assert.ok(await until(() => runner.running.get('j-001')?.swarm), 'the job started');
@@ -399,7 +400,7 @@ test('a runner that steps aside hands its leased jobs back instead of leaving th
 });
 
 test('a lease whose release failed goes back instead of being renewed forever by the heartbeat', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
+  const workspace = tempDir('dotswarm-runner-ws-');
   const swarms = new SwarmManager({ launch: ({ swarm, patchFile }) => {
     const client = new DshClient({
       command: process.execPath, args: [fake, '--profile', 'swarm', '--patch', patchFile], cwd: swarm.workspace,
@@ -443,7 +444,7 @@ test('queue settings are validated and capped', () => {
 });
 
 test('a running job whose swarm is stopped by hand is cancelled and reported, not retried', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
+  const workspace = tempDir('dotswarm-runner-ws-');
   const { swarms, queues } = fleet(t, () => 'hold');
   const { runner } = queues.create({ workspace, concurrency: 1, jobs: [{ objective: 'stopped by hand' }, { objective: 'next' }] });
   assert.ok(await until(() => runner.running.get('j-001')?.swarm), 'the job started');
@@ -537,7 +538,7 @@ test('stale or rejected work cannot trigger an automatic conflict retry', async 
 });
 
 test('a runtime closing during result collection leaves a reviewable job', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-exit-test-'));
+  const workspace = tempDir('dotswarm-exit-test-');
   const { queues, swarms } = fleet(t);
   const start = swarms.start.bind(swarms);
   swarms.start = async (...args) => {
@@ -558,7 +559,7 @@ test('a runtime closing during result collection leaves a reviewable job', async
 });
 
 test('stopping a finished job\'s swarm during result collection does not lose the job', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-stop-test-'));
+  const workspace = tempDir('dotswarm-stop-test-');
   const { queues, swarms } = fleet(t);
   const start = swarms.start.bind(swarms);
   swarms.start = async (...args) => {

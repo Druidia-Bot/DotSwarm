@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { digest, invalidateReview, recordInterruption, recordResult, review, withAcceptedPatch } from '../src/outcomes.mjs';
 import { outsideScope, plan } from '../src/planning.mjs';
 import { parseReport } from '../src/prompt.mjs';
+import { tempDir } from './tmp.mjs';
 
-const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-outcomes-'));
+const workspace = tempDir('dotswarm-outcomes-');
 process.env.DOTSWARM_HOME = workspace;
 const project = () => fs.mkdtempSync(path.join(workspace, 'project-'));
 let n = 0;

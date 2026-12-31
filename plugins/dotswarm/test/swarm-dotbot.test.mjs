@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { tempDir } from './tmp.mjs';
 
-process.env.DOTSWARM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-dotbot-test-'));
+process.env.DOTSWARM_HOME = tempDir('dotswarm-dotbot-test-');
 const { SwarmManager } = await import('../src/swarm-manager.mjs');
 const { DshClient } = await import('../src/dsh-client.mjs');
 const { connectDotbot } = await import('../src/dotbot.mjs');
@@ -28,7 +28,7 @@ async function settle(swarm) {
 }
 
 test('assigned skills are loaded into the swarm directory, recorded in the ledger, and handed to the Lead', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-dotbot-ws-'));
+  const workspace = tempDir('dotswarm-dotbot-ws-');
   const manager = new SwarmManager({ launch, dotbot });
   t.after(() => manager.shutdownAll());
   const swarm = await manager.start({
@@ -64,7 +64,7 @@ test('assigned skills are loaded into the swarm directory, recorded in the ledge
 });
 
 test('resume fetches the same versions by content hash with the same idempotency key', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-dotbot-ws-'));
+  const workspace = tempDir('dotswarm-dotbot-ws-');
   const manager = new SwarmManager({ launch, dotbot });
   t.after(() => manager.shutdownAll());
   const first = await manager.start({ objective: 'Greet', workspace, skills: [{ id: 'fixture-alpha', work_unit: 'greeting' }] });
@@ -86,7 +86,7 @@ test('resume fetches the same versions by content hash with the same idempotency
 });
 
 test('without DotBot, resume falls back to the previous verified copy, and skills are otherwise ignored', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-dotbot-ws-'));
+  const workspace = tempDir('dotswarm-dotbot-ws-');
   const withDotbot = new SwarmManager({ launch, dotbot });
   t.after(() => withDotbot.shutdownAll());
   const first = await withDotbot.start({ objective: 'Greet', workspace, skills: [{ id: 'fixture-alpha' }] });
@@ -117,7 +117,7 @@ test('without DotBot, resume falls back to the previous verified copy, and skill
 });
 
 test('one skill serving two work units keeps each unit when resume falls back to the previous copy', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-dotbot-ws-'));
+  const workspace = tempDir('dotswarm-dotbot-ws-');
   const withDotbot = new SwarmManager({ launch, dotbot });
   t.after(() => withDotbot.shutdownAll());
   const first = await withDotbot.start({

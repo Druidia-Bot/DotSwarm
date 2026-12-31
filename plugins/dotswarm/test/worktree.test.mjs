@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { tempDir } from './tmp.mjs';
 
-process.env.DOTSWARM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-worktree-test-'));
+process.env.DOTSWARM_HOME = tempDir('dotswarm-worktree-test-');
 const { SwarmManager } = await import('../src/swarm-manager.mjs');
 const { DshClient } = await import('../src/dsh-client.mjs');
 const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-dsh.mjs');
@@ -23,7 +23,7 @@ async function untilIdle(swarm) {
 }
 
 function tempGitRepo() {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-repo-')));
+  const dir = fs.realpathSync(tempDir('dotswarm-repo-'));
   const git = (...args) => execFileSync('git', args, { cwd: dir, windowsHide: true, stdio: 'pipe' }).toString().trim();
   git('init', '-q');
   git('config', 'user.email', 't@example.com');
@@ -96,7 +96,7 @@ test('a worktree starts from the checkout as it stands, and the team\'s work com
 });
 
 test('a finished swarm that is still idle can be resumed; its runtime is stopped first', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch });
   t.after(() => manager.shutdownAll());
   const first = await manager.start({ objective: 'build', workspace });
@@ -110,7 +110,7 @@ test('a finished swarm that is still idle can be resumed; its runtime is stopped
 });
 
 test('a question closes when a later result, decision, or steer names it', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch });
   t.after(() => manager.shutdownAll());
   const swarm = await manager.start({ objective: 'x', workspace });
@@ -129,7 +129,7 @@ test('a question closes when a later result, decision, or steer names it', async
 });
 
 test('a runtime that exits after the Lead finished is stopped, not failed, and records no error', async () => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch });
   const swarm = await manager.start({ objective: 'x', workspace });
   await untilIdle(swarm);
@@ -146,7 +146,7 @@ test('a runtime that exits after the Lead finished is stopped, not failed, and r
 });
 
 test('a burst of tool errors still wakes the coordinator late in a long run', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch });
   t.after(() => manager.shutdownAll());
   const swarm = await manager.start({ objective: 'x', workspace });
@@ -167,7 +167,7 @@ test('a burst of tool errors still wakes the coordinator late in a long run', as
 
 test('a worktree that cannot be made leaves the checkout alone, even when that is a worktree itself', async (t) => {
   const { dir, git } = tempGitRepo();
-  const checkout = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-linked-')), 'mine');
+  const checkout = path.join(tempDir('dotswarm-linked-'), 'mine');
   git('worktree', 'add', '-q', '-b', 'mine', checkout);
   fs.writeFileSync(path.join(checkout, 'unsaved.txt'), 'not committed\n');
   // Its message hook refuses the commit that holds the uncommitted work, after the worktree was added.

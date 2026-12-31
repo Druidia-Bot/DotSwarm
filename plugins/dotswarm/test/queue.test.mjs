@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
-import path from 'node:path';
 import { test } from 'node:test';
+import { tempDir } from './tmp.mjs';
 
-process.env.DOTSWARM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-queue-test-'));
+process.env.DOTSWARM_HOME = tempDir('dotswarm-queue-test-');
 const { JobQueue, driverAlive, jobCounts } = await import('../src/queue.mjs');
 
 const t0 = Date.parse('2026-12-18T12:00:00.000Z');

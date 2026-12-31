@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { tempDir } from './tmp.mjs';
 
-process.env.DOTSWARM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-config-test-'));
+process.env.DOTSWARM_HOME = tempDir('dotswarm-config-test-');
 const config = await import('../src/config.mjs');
 const { harnessLockCurrent } = await import('../src/setup.mjs');
 const { PROFILE_PATCH, profileCurrent, profileManifest, profileRows, writeProfileFiles } = await import('../src/profile.mjs');
@@ -62,7 +62,7 @@ test('names with KEY or PAT as a word and URLs with a password are withheld too'
 test('only a key file with a value in it counts as a configured key', () => {
   const saved = { DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY, DOTSWARM_HOME: process.env.DOTSWARM_HOME };
   delete process.env.DEEPSEEK_API_KEY;
-  process.env.DOTSWARM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-key-test-'));
+  process.env.DOTSWARM_HOME = tempDir('dotswarm-key-test-');
   try {
     fs.mkdirSync(config.dshHome(), { recursive: true });
     const source = (text) => { fs.writeFileSync(config.keyFile(), text); return config.deepseekKeySource(); };

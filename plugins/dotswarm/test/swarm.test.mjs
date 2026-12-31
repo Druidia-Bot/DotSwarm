@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { tempDir } from './tmp.mjs';
 
-process.env.DOTSWARM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-swarm-test-'));
+process.env.DOTSWARM_HOME = tempDir('dotswarm-swarm-test-');
 const { attentionReason } = await import('../src/attention.mjs');
 const { Swarm } = await import('../src/swarm.mjs');
 const { SwarmManager } = await import('../src/swarm-manager.mjs');
@@ -24,7 +25,7 @@ const fakeLaunch = (mode) => ({ swarm, patchFile }) => {
 };
 
 test('start, observe, steer, result, stop against the fake runtime', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch: fakeLaunch('normal') });
   t.after(() => manager.shutdownAll());
   const swarm = await manager.start({
@@ -105,14 +106,14 @@ test('start, observe, steer, result, stop against the fake runtime', async (t) =
 });
 
 test('a runtime that dies during start reports failed with stderr', async () => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch: fakeLaunch('exit-early') });
   await assert.rejects(manager.start({ objective: 'x', workspace }), /boot failure/);
   assert.equal(manager.list().find((s) => s.workspace === workspace).phase, 'failed');
 });
 
 test('a Lead turn that ends in a provider error reports the error and wakes failed, and a steer retries', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch: fakeLaunch('turn-error') });
   t.after(() => manager.shutdownAll());
   const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1 });
@@ -136,7 +137,7 @@ test('a Lead turn that ends in a provider error reports the error and wakes fail
 });
 
 function tempGitRepo() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-repo-'));
+  const dir = tempDir('dotswarm-repo-');
   const run = (args) => execFileSync('git', args, { cwd: dir, windowsHide: true, stdio: 'pipe' });
   run(['init', '-q']);
   run(['config', 'user.email', 't@example.com']);
@@ -229,7 +230,7 @@ test('isolation defaults to a worktree for git repos, and swarms persist, detach
 });
 
 test('resume reopens the Lead session when the job is unchanged, and seeds a new Lead when it cannot', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch: fakeLaunch('normal') });
   t.after(() => manager.shutdownAll());
   const first = await manager.start({ objective: 'Build it', workspace, max_agents: 2 });
@@ -272,7 +273,7 @@ test('resume reopens the Lead session when the job is unchanged, and seeds a new
 });
 
 test('idle means the Lead and its teammates have all stopped', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch: fakeLaunch('slow-teammate') });
   t.after(() => manager.shutdownAll());
   const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1 });
@@ -290,7 +291,7 @@ test('idle means the Lead and its teammates have all stopped', async (t) => {
 });
 
 test('a member\'s questions reach the coordinator and its answers go straight back', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch: fakeLaunch('ask') });
   t.after(() => manager.shutdownAll());
   const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1 });
@@ -322,7 +323,7 @@ test('a member\'s questions reach the coordinator and its answers go straight ba
 });
 
 test('a question a member is stopped on stays open and wakes a wait that starts after it', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch: fakeLaunch('ask') });
   t.after(() => manager.shutdownAll());
   const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1 });
@@ -352,7 +353,7 @@ test('a question a member is stopped on stays open and wakes a wait that starts 
 });
 
 test('a question a member is stopped on is listed however many newer items are open', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch: fakeLaunch('ask') });
   t.after(() => manager.shutdownAll());
   const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1 });
@@ -362,7 +363,7 @@ test('a question a member is stopped on is listed however many newer items are o
 });
 
 test('a sandboxed member asks before stepping outside, and the coordinator decides', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch: fakeLaunch('approval') });
   t.after(() => manager.shutdownAll());
   const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1, permission_mode: 'workspace-write' });
@@ -417,7 +418,7 @@ test('attentionReason holds routine progress and wakes on what needs the coordin
 });
 
 test('waitForAttention sleeps through routine findings and wakes on a failure or the end of the run', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch: fakeLaunch('normal') });
   t.after(() => manager.shutdownAll());
   const swarm = await manager.start({ objective: 'Make hello.txt', workspace, max_agents: 1, acceptance_criteria: ['hello.txt exists'] });
@@ -437,7 +438,7 @@ test('waitForAttention sleeps through routine findings and wakes on a failure or
 });
 
 test('swarm_result carries a compact ledger, risky files first, and writes a handoff', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch: fakeLaunch('normal') });
   t.after(() => manager.shutdownAll());
   const swarm = await manager.start({ objective: 'Make hello.txt', workspace, max_agents: 1, acceptance_criteria: ['hello.txt exists'] });
@@ -458,7 +459,7 @@ test('swarm_result carries a compact ledger, risky files first, and writes a han
 });
 
 test('brief and verify swarms work in place; a brief swarm reports its brief', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   execFileSync('git', ['init', '-q'], { cwd: workspace });
   const manager = new SwarmManager({ launch: fakeLaunch('normal') });
   t.after(() => manager.shutdownAll());
@@ -488,7 +489,7 @@ test('brief and verify swarms work in place; a brief swarm reports its brief', a
 });
 
 test('a design swarm result lists its final screenshots', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch: fakeLaunch('normal') });
   t.after(() => manager.shutdownAll());
   const swarm = await manager.start({ objective: 'Verify the site', workspace, mode: 'verify', design: true, max_agents: 1 });
@@ -502,7 +503,7 @@ test('a design swarm result lists its final screenshots', async (t) => {
 });
 
 test('owner questions come back complete, numbered, and only from this run', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch: fakeLaunch('normal') });
   t.after(() => manager.shutdownAll());
   const swarm = await manager.start({ objective: 'Stage 2', workspace, max_agents: 1 });
@@ -579,7 +580,7 @@ test('stopping a swarm whose server is gone is written down, and only when someo
 });
 
 test('a continued swarm keeps its brief file, its screens folder and its word budget', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch: fakeLaunch('normal') });
   t.after(() => manager.shutdownAll());
   const brief = await manager.start({ objective: 'Brief the sources', workspace, mode: 'brief', brief_words: 5000, design: true });
@@ -607,7 +608,7 @@ test('a continued swarm keeps its brief file, its screens folder and its word bu
 });
 
 test('a token budget is enforced by stopping the runtime, after the Lead was told to wrap up', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch: fakeLaunch('normal') });
   t.after(() => manager.shutdownAll());
   assert.equal(manager.normalizeSpec({ objective: 'x', workspace }).tokenBudget, undefined, 'no cap unless one is asked for');
@@ -647,7 +648,7 @@ test('a token budget is enforced by stopping the runtime, after the Lead was tol
 });
 
 test('the time limit counts work, not waiting, and stops a swarm that runs past it', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch: fakeLaunch('slow-teammate') });
   t.after(() => manager.shutdownAll());
   const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1 });
@@ -667,7 +668,7 @@ test('the time limit counts work, not waiting, and stops a swarm that runs past 
 });
 
 test('a Lead that goes over its teammate ceiling is told so by the runtime, once', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   // The fake Lead always creates one teammate; a ceiling of zero puts it over.
   const manager = new SwarmManager({ launch: (context) => { context.swarm.spec.maxAgents = 0; return fakeLaunch('normal')(context); } });
   t.after(() => manager.shutdownAll());
@@ -679,7 +680,7 @@ test('a Lead that goes over its teammate ceiling is told so by the runtime, once
 });
 
 test('the machine has a fixed number of runtime slots, and a halt stops everything and lets nothing start', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const control = await import('../src/control.mjs');
   const manager = new SwarmManager({ launch: fakeLaunch('hold') });
   t.after(async () => { await manager.shutdownAll(); control.clearHalt(); delete process.env.DOTSWARM_MAX_SWARMS; });
@@ -721,7 +722,7 @@ test('the machine has a fixed number of runtime slots, and a halt stops everythi
 });
 
 test('a steer in flight when a limit stops the swarm does not revive it or mark it failed', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch: fakeLaunch('normal') });
   t.after(() => manager.shutdownAll());
   const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1, token_budget: 500 });
@@ -736,7 +737,7 @@ test('a steer in flight when a limit stops the swarm does not revive it or mark 
 });
 
 test('time waiting on a question does not count toward the time limit', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch: fakeLaunch('ask') });
   t.after(() => manager.shutdownAll());
   const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1 });
@@ -751,7 +752,7 @@ test('time waiting on a question does not count toward the time limit', async (t
 });
 
 test('a finished swarm does not keep accumulating work time while it sits idle', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch: fakeLaunch('normal') });
   t.after(() => manager.shutdownAll());
   const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1 });
@@ -763,7 +764,7 @@ test('a finished swarm does not keep accumulating work time while it sits idle',
 });
 
 test('stopping a finished swarm keeps its report complete and reviewable', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch: fakeLaunch('normal') });
   t.after(() => manager.shutdownAll());
   const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1 });
@@ -814,7 +815,7 @@ test('a halt during startup stops the swarm and fails the start, and a shutdown 
 });
 
 test('a halt arriving just before the start prompt is acknowledged still stops the start', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const control = await import('../src/control.mjs');
   let release;
   const manager = new SwarmManager({ launch: (context) => {
@@ -848,7 +849,7 @@ test('a halt arriving just before the start prompt is acknowledged still stops t
 });
 
 test('a limit that is reached is not preceded by a warning steer when another limit is also nearly used', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch: fakeLaunch('normal') });
   t.after(() => manager.shutdownAll());
   const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1, token_budget: 500 });
@@ -860,7 +861,7 @@ test('a limit that is reached is not preceded by a warning steer when another li
 });
 
 test('a start that fails before launching its runtime gives its slot back', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-home-'));
+  const home = tempDir('dotswarm-home-');
   const previousHome = process.env.DOTSWARM_HOME;
   process.env.DOTSWARM_HOME = home;
   const control = await import('../src/control.mjs');
@@ -876,7 +877,7 @@ test('a start that fails before launching its runtime gives its slot back', asyn
 });
 
 test('a halt stops a swarm whose Lead had already finished without costing it its report', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const control = await import('../src/control.mjs');
   const manager = new SwarmManager({ launch: fakeLaunch('normal') });
   t.after(async () => { await manager.shutdownAll(); control.clearHalt(); });
@@ -898,7 +899,7 @@ test('a halt stops a swarm whose Lead had already finished without costing it it
 });
 
 test('a subagent beside the team reads the ledger, records under its own name, and can wake the Lead', async (t) => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const workspace = tempDir('dotswarm-ws-');
   const manager = new SwarmManager({ launch: fakeLaunch('normal') });
   t.after(() => manager.shutdownAll());
   const swarm = await manager.start({ objective: 'Make hello.txt', workspace, max_agents: 1 });

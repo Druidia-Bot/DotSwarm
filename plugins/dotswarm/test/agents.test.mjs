@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { tempDir } from './tmp.mjs';
 
-process.env.CODEX_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-codex-home-'));
-process.env.DOTSWARM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-agents-test-'));
+process.env.CODEX_HOME = tempDir('dotswarm-codex-home-');
+process.env.DOTSWARM_HOME = tempDir('dotswarm-agents-test-');
 const agentsModule = await import('../src/agents.mjs');
 const { agentsStatus, codexHome, installAgents, MANAGED_MARKER } = agentsModule;
 
