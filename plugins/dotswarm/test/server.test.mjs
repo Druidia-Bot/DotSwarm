@@ -118,6 +118,28 @@ test('with a DotBot client and key the coordinator gets skill search and a skill
   }
 });
 
+test('a swarm does not start on a profile another release wrote', async (t) => {
+  const dataHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-server-profile-'));
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(ROOT, 'server.mjs')],
+    env: {
+      ...process.env,
+      DOTSWARM_HOME: dataHome,
+      CODEX_HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-server-profile-home-')),
+      DOTSWARM_DSH_BIN: fileURLToPath(new URL('./fixtures/fake-dsh.mjs', import.meta.url)),
+      DOTSWARM_DOTBOT_CLIENT: '',
+      DOTBOT_API_KEY: '',
+    },
+  });
+  const client = new Client({ name: 'test', version: '0' });
+  await client.connect(transport);
+  t.after(() => client.close());
+  const refused = await client.callTool({ name: 'swarm_start', arguments: { objective: 'x', workspace: dataHome } });
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, /^The swarm profile is not the one this release of DotSwarm writes\. Call swarm_setup/);
+});
+
 test('a host that loads plugin agents itself gets no Codex agents and is told which subagents it has', async () => {
   const codexHome = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-server-host-')), 'codex');
   const transport = new StdioClientTransport({

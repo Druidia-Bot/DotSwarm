@@ -69,7 +69,7 @@ export async function runSetup({ reinstall = false, agents: withAgents = true, l
     // The subagents are plain Codex agents: they work with or without DeepSeek, so install them first.
     if (withAgents) {
       const agents = installAgents();
-      step('Codex subagents in ' + codexHome(), agents.every((a) => a.state !== 'missing'),
+      step('Codex subagents in ' + codexHome(), agents.length > 0 && agents.every((a) => a.state !== 'missing'),
         agents.map((a) => `${a.name} (${a.model}): ${a.state}`).join(', '));
     }
 
@@ -117,7 +117,7 @@ export async function runDoctor({ agents: withAgents = true } = {}) {
   check('swarm profile is the one this release writes', profileCurrent(), profileCurrent() ? profileDir() : 'run swarm_setup');
   if (withAgents) {
     const agents = agentsStatus();
-    check('Codex subagents', agents.every((a) => a.state !== 'missing'),
+    check('Codex subagents', agents.length > 0 && agents.every((a) => a.state !== 'missing'),
       agents.length ? agents.map((a) => `${a.name} (${a.model}): ${a.state}`).join(', ') : 'no templates found; reinstall the plugin');
   }
   const withheld = withheldEnvNames();

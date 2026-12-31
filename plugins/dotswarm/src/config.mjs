@@ -202,29 +202,33 @@ export function keyFile() {
 export function deepseekKeySource() {
   if (process.env.DEEPSEEK_API_KEY) return 'environment';
   const home = dshHome();
-  for (const [file, label] of [
-    [path.join(home, '.credentials.yaml'), 'dsh-home/.credentials.yaml'],
-    [path.join(home, '.env'), 'dsh-home/.env'],
+  for (const [file, label, configured] of [
+    [path.join(home, '.credentials.yaml'), 'dsh-home/.credentials.yaml', /DEEPSEEK_API_KEY/],
+    // An empty or commented line is a key nobody has filled in yet.
+    [path.join(home, '.env'), 'dsh-home/.env', /^\s*(export\s+)?DEEPSEEK_API_KEY[ \t]*=[ \t]*["']?[^\s"'#]/m],
   ]) {
     try {
-      if (fs.readFileSync(file, 'utf8').includes('DEEPSEEK_API_KEY')) return label;
+      if (configured.test(fs.readFileSync(file, 'utf8'))) return label;
     } catch { /* absent */ }
   }
   return null;
 }
 
-const SECRET_NAME = /(^|_)(API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIALS?)(_|$)/i;
+const SECRET_NAME = /(^|_)((API|ACCESS|PRIVATE)?KEY|PAT|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIALS?)(_|$)/i;
+const URL_WITH_PASSWORD = /^\s*[a-z][a-z0-9+.-]*:\/\/[^\s/?#:]*:[^\s/?#]+@/i;
 
 /**
- * Names of environment variables that look like secrets and are therefore not handed to the
- * team: it runs with full access by default and reads untrusted material. DEEPSEEK_API_KEY always
+ * Names of environment variables that look like secrets, by their name or because the value is a
+ * URL with a password in it, and are therefore not handed to the team: it runs with full access by default and reads untrusted material. DEEPSEEK_API_KEY always
  * passes; DOTSWARM_ENV_ALLOW names others a build needs (comma-separated), or * for everything.
  */
 export function withheldEnvNames(env = process.env) {
   const allow = String(env.DOTSWARM_ENV_ALLOW ?? '').split(',').map((name) => name.trim().toUpperCase()).filter(Boolean);
   if (allow.includes('*')) return [];
   const allowed = new Set(['DEEPSEEK_API_KEY', ...allow]);
-  return Object.keys(env).filter((name) => SECRET_NAME.test(name) && !allowed.has(name.toUpperCase())).sort();
+  return Object.entries(env)
+    .filter(([name, value]) => (SECRET_NAME.test(name) || URL_WITH_PASSWORD.test(value)) && !allowed.has(name.toUpperCase()))
+    .map(([name]) => name).sort();
 }
 
 /** Environment handed to every dsh subprocess. Telemetry off, home pinned, other secrets withheld. */

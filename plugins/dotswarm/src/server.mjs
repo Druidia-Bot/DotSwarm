@@ -9,6 +9,7 @@ import { MEMBER_FINDING_TYPES } from './findings.mjs';
 import { review, reasons } from './outcomes.mjs';
 import { QueueManager } from './queue-runner.mjs';
 import { serveStdio } from './mcp.mjs';
+import { profileCurrent } from './profile.mjs';
 import { runDoctor, runSetup } from './setup.mjs';
 import { installAgents } from './agents.mjs';
 import { SwarmManager } from './swarm.mjs';
@@ -424,6 +425,7 @@ async function waitUntilIdle(swarm, waitMs) {
 function requireRuntime({ key = true } = {}) {
   if (!dshInstalled()) throw new Error(setupHint('DeepSeek Harness is not installed.'));
   if (!dshCurrent()) throw new Error(setupHint('The installed DeepSeek Harness is not the version this release of DotSwarm pins.'));
+  if (!profileCurrent()) throw new Error(setupHint('The swarm profile is not the one this release of DotSwarm writes.'));
   requireNode();
   if (key && !deepseekKeySource()) throw new Error(`No DEEPSEEK_API_KEY found in the environment or in ${keyFile()}. Ask the user to add it, then retry.`);
 }

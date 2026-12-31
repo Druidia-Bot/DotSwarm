@@ -39,6 +39,10 @@ export const PROFILE_PATCH = `# DotSwarm profile layer. The per-swarm patch adds
   disabled: true
 - id: tool-cordis
   disabled: true
+# Every swarm on this machine shares this profile, and what the plugin manager installs runs outside
+# the sandbox: a team must not be able to change it.
+- id: tool-plugin-manager
+  disabled: true
 `;
 
 export function profileManifest() {
@@ -91,24 +95,30 @@ export async function runDsh(args, { timeout = 300_000 } = {}) {
 
 /** One row of the composed tree, from its id line to the next row. */
 function row(text, id) {
-  const start = text.search(new RegExp(`^- id: ${id}\s*$`, 'm'));
+  const start = text.search(new RegExp(`^- id: ${id}\\s*$`, 'm'));
   if (start < 0) return null;
   const next = text.slice(start + 1).search(/^- id: /m);
   return next < 0 ? text.slice(start) : text.slice(start, start + 1 + next);
 }
 
-/** Compose the profile tree without booting it and check the rows we depend on. */
-export async function verifyProfile() {
-  const result = await runDsh(['--profile', PROFILE_NAME, '--dump-config'], { timeout: 120_000 });
-  const text = (result.stdout + '\n' + result.stderr).replace(/\r\n/g, '\n');
+/** Whether each row of the composed tree we depend on is as this release needs it. */
+export function profileRows(text) {
   const live = (id) => { const r = row(text, id); return r !== null && !/^\s+disabled:\s*true/m.test(r); };
-  const rows = {
+  return {
     sdkServer: /sdk-jsonrpc-server/.test(text),
     agentTeam: live('agent-team'),
     teamModeOn: /defaultEnabled:\s*true/.test(row(text, 'agent-team') ?? ''),
     teamTools: live('tool-agent-team'),
     subagentTools: live('tool-subagent') && live('tool-subagent-control'),
     sessionStorage: live('session-persistence-jsonl'),
+    pluginManagerOff: !live('tool-plugin-manager'),
   };
+}
+
+/** Compose the profile tree without booting it and check the rows we depend on. */
+export async function verifyProfile() {
+  const result = await runDsh(['--profile', PROFILE_NAME, '--dump-config'], { timeout: 120_000 });
+  const text = (result.stdout + '\n' + result.stderr).replace(/\r\n/g, '\n');
+  const rows = profileRows(text);
   return { ok: result.ok && Object.values(rows).every(Boolean), rows, tail: text.slice(-3000) };
 }
