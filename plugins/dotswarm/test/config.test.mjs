@@ -54,6 +54,8 @@ test('names with KEY or PAT as a word and URLs with a password are withheld too'
   };
   const withheld = ['APIKEY', 'CACHE', 'DATABASE_URL', 'ENCRYPTION_KEY', 'GH_PAT', 'JWT_KEY', 'SIGNING_KEY', 'SUPABASE_SERVICE_ROLE_KEY'];
   assert.deepEqual(config.withheldEnvNames(env), withheld);
+  const proxies = Object.fromEntries(['HTTPS_PROXY', 'http_proxy', 'ALL_PROXY'].map((name) => [name, 'http://u:p@proxy:8080']));
+  assert.deepEqual(config.withheldEnvNames({ ...env, ...proxies }), withheld, 'the harness reaches the provider through these');
   assert.deepEqual(config.withheldEnvNames({ ...env, DOTSWARM_ENV_ALLOW: 'database_url' }), withheld.filter((name) => name !== 'DATABASE_URL'));
 });
 

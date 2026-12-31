@@ -797,7 +797,8 @@ export class Swarm {
     return all
       .filter((f) => !isOwnerScope(f.scope) && (f.type === 'question' || (f.scope === 'coordinator' && f.type !== 'steer' && f.type !== 'result')))
       .filter((f) => this.waiting.has(f.id) || !answered.has(Findings.idNumber(f.id)))
-      .slice(-limit)
+      // The newest, and every one a member is stopped on however old it is.
+      .filter((f, i, open) => this.waiting.has(f.id) || i >= open.length - limit)
       .map((f) => ({ id: f.id, author: f.author, message: f.message.slice(0, 500), ...(this.waiting.has(f.id) ? { blocking: true } : {}) }));
   }
 
@@ -1364,7 +1365,7 @@ export class SwarmManager {
         : !previous.prompts.length ? 'the previous swarm never started its Lead'
           : null;
     // Limits count from zero for the continuation; a new value replaces the old, and 0 lifts it.
-    const { tokenBudget: _oldBudget, maxMinutes: _oldMinutes, ...carried } = previousSpec;
+    const { tokenBudget: _oldBudget, maxMinutes: _oldMinutes, briefPath: _oldBrief, screensDir: _oldScreens, ...carried } = previousSpec;
     const limits = {
       ...(tokenBudget === undefined ? (_oldBudget ? { tokenBudget: _oldBudget } : {}) : limitsOf(tokenBudget, 0)),
       ...(maxMinutes === undefined ? (_oldMinutes ? { maxMinutes: _oldMinutes } : {}) : limitsOf(0, maxMinutes)),
@@ -1381,7 +1382,7 @@ export class SwarmManager {
       workspace: previous.workspace,
       isolate: false,
       // A reopened Lead still has these paths in its history.
-      briefPath: previous.briefPath,
+      ...(previous.spec.mode === 'brief' ? { briefPath: previous.briefPath } : {}),
       ...(previous.spec.design ? { screensDir: previous.screensDir } : {}),
       ...(nextMode === 'brief' ? { briefWords: previousSpec.briefWords ?? DEFAULTS.briefWords } : {}),
       maxAgents: maxAgents ? Math.max(1, Math.min(Number(maxAgents), DEFAULTS.maxAgentsCap)) : previous.spec.maxAgents,

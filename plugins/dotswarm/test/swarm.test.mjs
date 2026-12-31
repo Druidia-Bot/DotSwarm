@@ -348,6 +348,16 @@ test('a question a member is stopped on stays open and wakes a wait that starts 
   assert.deepEqual(swarm.openQuestions().map((q) => q.id), [later.id], 'an entry cannot answer a question asked after it');
 });
 
+test('a question a member is stopped on is listed however many newer items are open', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const manager = new SwarmManager({ launch: fakeLaunch('ask') });
+  t.after(() => manager.shutdownAll());
+  const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1 });
+  assert.equal(await swarm.waitForAttention(5000), 'question');
+  for (let i = 0; i < 4; i += 1) swarm.findings.append({ author: 'lead', type: 'question', scope: 'coordinator', message: `question ${i}` });
+  assert.deepEqual(swarm.openQuestions(3).map((q) => [q.id, q.blocking]), [['F-001', true], ['F-002', true], ['F-004', undefined], ['F-005', undefined], ['F-006', undefined]]);
+});
+
 test('a sandboxed member asks before stepping outside, and the coordinator decides', async (t) => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
   const manager = new SwarmManager({ launch: fakeLaunch('approval') });
@@ -584,6 +594,13 @@ test('a continued swarm keeps its brief file, its screens folder and its word bu
   assert.equal(await build.waitForAttention(5000), 'idle');
   const briefed = await manager.resume(build.id, { mode: 'brief' });
   assert.equal(briefed.spec.briefWords, 12_000);
+  assert.equal(briefed.briefPath, path.join(briefed.dir, 'brief.md'), 'a build swarm had no brief to continue');
+
+  // Nor does a brief from further back come through a swarm that was not a brief swarm.
+  const built = await manager.resume(again.id, { mode: 'build', design: false });
+  assert.equal(await built.waitForAttention(5000), 'idle');
+  const fresh = await manager.resume(built.id, { mode: 'brief', design: true });
+  assert.deepEqual([fresh.briefPath, fresh.screensDir], [path.join(fresh.dir, 'brief.md'), path.join(fresh.dir, 'screens')]);
 });
 
 test('a token budget is enforced by stopping the runtime, after the Lead was told to wrap up', async (t) => {

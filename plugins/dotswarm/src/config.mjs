@@ -211,18 +211,21 @@ export function deepseekKeySource() {
 
 const SECRET_NAME = /(^|_)((API|ACCESS|PRIVATE)?KEY|PAT|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIALS?)(_|$)/i;
 const URL_WITH_PASSWORD = /^\s*[a-z][a-z0-9+.-]*:\/\/[^\s/?#:]*:[^\s/?#]+@/i;
+// The harness routes its own model requests through these, so a team without them cannot reach the provider.
+const PROXY_NAME = /^(https?|all)_proxy$/i;
 
 /**
  * Names of environment variables that look like secrets, by their name or because the value is a
- * URL with a password in it, and are therefore not handed to the team: it runs with full access by default and reads untrusted material. DEEPSEEK_API_KEY always
- * passes; DOTSWARM_ENV_ALLOW names others a build needs (comma-separated), or * for everything.
+ * URL with a password in it, and are therefore not handed to the team: it runs with full access by
+ * default and reads untrusted material. DEEPSEEK_API_KEY and the standard proxy variables always
+ * pass; DOTSWARM_ENV_ALLOW names others a build needs (comma-separated), or * for everything.
  */
 export function withheldEnvNames(env = process.env) {
   const allow = String(env.DOTSWARM_ENV_ALLOW ?? '').split(',').map((name) => name.trim().toUpperCase()).filter(Boolean);
   if (allow.includes('*')) return [];
   const allowed = new Set(['DEEPSEEK_API_KEY', ...allow]);
   return Object.entries(env)
-    .filter(([name, value]) => (SECRET_NAME.test(name) || URL_WITH_PASSWORD.test(value)) && !allowed.has(name.toUpperCase()))
+    .filter(([name, value]) => (SECRET_NAME.test(name) || (URL_WITH_PASSWORD.test(value) && !PROXY_NAME.test(name))) && !allowed.has(name.toUpperCase()))
     .map(([name]) => name).sort();
 }
 
