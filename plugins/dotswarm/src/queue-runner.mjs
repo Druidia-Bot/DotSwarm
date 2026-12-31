@@ -443,7 +443,7 @@ export class QueueRunner extends EventEmitter {
     const hold = providerHold();
     return {
       state: this.#stateOf(data, jobCounts(data.jobs)),
-      questions: this.#questions().map((q) => `${q.swarmId}:${q.id}`),
+      questions: this.#questions(),
       failedSeq: Math.max(0, ...data.jobs.filter((j) => j.state === 'failed' || j.state === 'cancelled').map((j) => j.seq ?? 0)),
       // The hold's end identifies it: a second hold during one wait is news again.
       quota: hold?.active && hold.kind === 'quota' ? hold.until : null,
@@ -457,10 +457,13 @@ export class QueueRunner extends EventEmitter {
    */
   waitForAttention(timeoutMs, { sinceSeq, any = false } = {}) {
     const start = this.#attention(sinceSeq === undefined ? undefined : Number(sinceSeq) || 0);
+    // A question a member is stopped on always wakes, even one asked before this wait began.
+    const key = (q) => `${q.swarmId}:${q.id}`;
+    const known = start.questions.filter((q) => !q.blocking).map(key);
     const check = () => {
       const now = this.#attention();
       if (now.state === 'stopped' || now.state === 'halted' || now.state === 'driven-elsewhere') return now.state;
-      if (now.questions.some((q) => !start.questions.includes(q))) return 'question';
+      if (now.questions.some((q) => !known.includes(key(q)))) return 'question';
       // Before drained: a queue whose last job failed has something to say first.
       if (now.failedSeq > start.seq) return 'job-failed';
       if (now.state === 'drained') return 'drained';

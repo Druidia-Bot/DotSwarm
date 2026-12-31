@@ -46,6 +46,23 @@ test('findings MCP server serves record_finding and list_findings over stdio', a
   assert.equal(bad.isError, true);
   const none = await client.callTool({ name: 'list_findings', arguments: { since: 'F-001' } });
   assert.match(none.content[0].text, /No findings newer than F-001/);
+
+  // Steers and the names that carry authority are not a member's to write.
+  const entry = { author: 'tester', type: 'decision', scope: 's', message: 'm' };
+  const record = (over) => client.callTool({ name: 'record_finding', arguments: { ...entry, ...over } });
+  assert.match((await record({ type: 'steer' })).content[0].text, /^type must be one of (?!.*steer)/);
+  assert.match((await record({ author: 'Coordinator ' })).content[0].text, /^author Coordinator is reserved; use your team member name$/);
+  assert.equal(new Findings(file).readAll().length, 1, 'a refused entry is not recorded');
+  assert.match((await record()).content[0].text, /F-002/);
+
+  // Reading steers is part of the Lead's job, so the filter still takes them.
+  assert.match((await client.callTool({ name: 'list_findings', arguments: { type: 'steer' } })).content[0].text, /No findings recorded yet/);
+
+  // A Lead told to read the whole ledger gets all of it, not the newest fifty.
+  for (let i = 0; i < 58; i += 1) await record({ message: `m${i}` });
+  const whole = await client.callTool({ name: 'list_findings', arguments: {} });
+  assert.match(whole.content[0].text, /^F-001 /);
+  assert.match(whole.content[0].text, /^F-060 /m);
   await client.close();
 });
 

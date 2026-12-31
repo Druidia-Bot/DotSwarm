@@ -20,11 +20,12 @@ const compact = (f) => `${f.id} [${f.type}] ${f.scope}: ${f.message.slice(0, MES
 /** Finding numbers a message names, including ranges such as F-013..F-020 or F-005 to F-030. */
 export function referencedIds(message) {
   const ids = new Set();
-  for (const m of message.matchAll(/F-(\d+)\s*(?:\.\.\.?|–|—|to|-)\s*F-(\d+)/g)) {
+  // Nothing may run into the F: "UTF-8" is not finding 8.
+  for (const m of message.matchAll(/(?<![A-Za-z0-9])F-(\d+)\s*(?:\.\.\.?|–|—|to|-)\s*F-(\d+)/g)) {
     const [lo, hi] = [Number(m[1]), Number(m[2])].sort((a, b) => a - b);
     if (hi - lo <= RANGE_LIMIT) for (let n = lo; n <= hi; n += 1) ids.add(n);
   }
-  for (const m of message.matchAll(/F-(\d+)/g)) ids.add(Number(m[1]));
+  for (const m of message.matchAll(/(?<![A-Za-z0-9])F-(\d+)/g)) ids.add(Number(m[1]));
   return ids;
 }
 

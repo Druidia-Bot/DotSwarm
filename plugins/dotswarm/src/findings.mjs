@@ -8,6 +8,8 @@ import { withLock } from './lock.mjs';
 // anyway, because losing it is worse than a duplicate id.
 
 export const FINDING_TYPES = ['discovery', 'warning', 'failure', 'decision', 'question', 'result', 'steer'];
+/** What a team member may record. A steer is the coordinator's, and the Lead obeys it as one. */
+export const MEMBER_FINDING_TYPES = FINDING_TYPES.filter((type) => type !== 'steer');
 
 export class Findings {
   constructor(file) {

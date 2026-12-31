@@ -799,14 +799,16 @@ export class Swarm {
   /** Open items the Lead raised for the coordinator: unanswered questions, and anything else scoped to coordinator. Owner questions are separate. */
   openQuestions(limit = 10) {
     const all = this.findings.readAll();
-    // A question is closed once a later result, decision, or steer names its id.
+    // A question is closed once a later result, decision, or steer names its id. One a member is
+    // stopped on is closed only by its answer, which takes it out of `waiting`.
     const answered = new Set();
     for (const f of all) {
-      if (f.type === 'result' || f.type === 'decision' || f.type === 'steer') for (const n of referencedIds(f.message)) answered.add(n);
+      if (f.type !== 'result' && f.type !== 'decision' && f.type !== 'steer') continue;
+      for (const n of referencedIds(f.message)) if (n < Findings.idNumber(f.id)) answered.add(n);
     }
     return all
       .filter((f) => !isOwnerScope(f.scope) && (f.type === 'question' || (f.scope === 'coordinator' && f.type !== 'steer' && f.type !== 'result')))
-      .filter((f) => !answered.has(Findings.idNumber(f.id)))
+      .filter((f) => this.waiting.has(f.id) || !answered.has(Findings.idNumber(f.id)))
       .slice(-limit)
       .map((f) => ({ id: f.id, author: f.author, message: f.message.slice(0, 500), ...(this.waiting.has(f.id) ? { blocking: true } : {}) }));
   }
@@ -854,11 +856,13 @@ export class Swarm {
   }
 
   #attentionSnapshot(sinceFinding) {
+    const openQuestions = this.openQuestions(50);
     return {
       phase: this.phase,
       error: this.problem,
       newFindings: sinceFinding ? this.findings.list({ since: sinceFinding, limit: 500 }).filter((f) => f.type !== 'steer') : [],
-      openQuestionIds: this.openQuestions(50).map((q) => q.id),
+      openQuestions,
+      openQuestionIds: openQuestions.map((q) => q.id),
       toolErrorCount: this.state.errorTotal(BENIGN_TOOL_ERRORS),
     };
   }
@@ -870,7 +874,10 @@ export class Swarm {
   waitForAttention(timeoutMs, { sinceFinding } = {}) {
     const since = sinceFinding ?? this.findings.lastId() ?? 'F-000';
     const start = this.#attentionSnapshot(since);
-    const known = { knownQuestionIds: start.openQuestionIds, knownToolErrorCount: start.toolErrorCount };
+    // Open questions the caller has already seen do not wake it: those up to its marker, or without
+    // one those that stop nobody. A member may have been stopped since before this wait began.
+    const seen = (q) => (sinceFinding ? Findings.idNumber(q.id) <= Findings.idNumber(sinceFinding) : !q.blocking);
+    const known = { knownQuestionIds: start.openQuestions.filter(seen).map((q) => q.id), knownToolErrorCount: start.toolErrorCount };
     const check = () => attentionReason({ ...this.#attentionSnapshot(since), ...known });
     const initial = check();
     if (initial || timeoutMs <= 0) return Promise.resolve(initial ?? 'timeout');

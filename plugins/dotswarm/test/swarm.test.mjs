@@ -317,6 +317,36 @@ test('a member\'s questions reach the coordinator and its answers go straight ba
   assert.deepEqual(swarm.openQuestions(), [], 'the steer names the question, which closes it');
 });
 
+test('a question a member is stopped on stays open and wakes a wait that starts after it', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
+  const manager = new SwarmManager({ launch: fakeLaunch('ask') });
+  t.after(() => manager.shutdownAll());
+  const swarm = await manager.start({ objective: 'x', workspace, max_agents: 1 });
+  const deadline = Date.now() + 5000;
+  while (swarm.waiting.size < 2 && Date.now() < deadline) await swarm.waitForChange(500);
+
+  // Asked before the wait began, and nobody has been shown it.
+  assert.equal(await swarm.waitForAttention(300), 'question');
+  assert.equal(await swarm.waitForAttention(300, { sinceFinding: 'F-000' }), 'question');
+  assert.equal(await swarm.waitForAttention(300, { sinceFinding: 'F-001' }), 'question', 'the second question is still news');
+  assert.equal(await swarm.waitForAttention(300, { sinceFinding: 'F-002' }), 'timeout', 'a caller who has seen both is not woken again');
+
+  // Only an answer closes it: a decision that names it does not.
+  swarm.findings.append({ author: 'lead', type: 'decision', scope: 'csv', message: 'Write the file as UTF-8, closes F-001' });
+  assert.deepEqual(swarm.openQuestions().map((q) => [q.id, q.blocking]), [['F-001', true], ['F-002', true]]);
+  await swarm.answer('F-001', { selected: ['Postgres'] });
+  await swarm.answer('F-002', { text: 'Atlas' });
+  assert.deepEqual(swarm.openQuestions(), []);
+  assert.equal(await swarm.waitForAttention(5000), 'idle');
+
+  // A question that stops nobody does not wake every call that comes without a marker.
+  swarm.phase = 'running';
+  swarm.findings.append({ author: 'lead', type: 'result', scope: 'notes', message: 'F-001 to F-050 checked' });
+  const later = swarm.findings.append({ author: 'lead', type: 'question', scope: 'coordinator', message: 'which port?' });
+  assert.equal(await swarm.waitForAttention(300), 'timeout');
+  assert.deepEqual(swarm.openQuestions().map((q) => q.id), [later.id], 'an entry cannot answer a question asked after it');
+});
+
 test('a sandboxed member asks before stepping outside, and the coordinator decides', async (t) => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-ws-'));
   const manager = new SwarmManager({ launch: fakeLaunch('approval') });

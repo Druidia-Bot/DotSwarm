@@ -6,6 +6,8 @@ test('referencedIds reads single ids and ranges', () => {
   assert.deepEqual([...referencedIds('Resolved F-008.')], [8]);
   assert.deepEqual([...referencedIds('after reviewer F-013..F-015')].sort((a, b) => a - b), [13, 14, 15]);
   assert.deepEqual([...referencedIds('All F-005 to F-007 fixed')].sort((a, b) => a - b), [5, 6, 7]);
+  assert.deepEqual([...referencedIds('see F-004, F-006..F-008')].sort((a, b) => a - b), [4, 6, 7, 8]);
+  assert.deepEqual([...referencedIds('Use UTF-8 for the CSV')], [], 'an encoding is not an id');
 });
 
 test('ledgerDigest separates answered warnings from open ones', () => {

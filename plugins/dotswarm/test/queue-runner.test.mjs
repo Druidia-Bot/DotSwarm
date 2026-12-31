@@ -229,6 +229,14 @@ test('an empty balance pauses the queue instead of burning its jobs\' attempts',
   assert.equal((await runner.stop()).counts.cancelled, 3);
 });
 
+test('a queue wait returns at once while a member of a running job is stopped on a question', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
+  const { queues } = fleet(t, () => 'ask');
+  const { runner } = queues.create({ workspace, jobs: [{ objective: 'x' }] });
+  assert.ok(await until(() => runner.status().questions.length === 2), 'both questions are open before the wait starts');
+  assert.equal(await runner.waitForAttention(300), 'question');
+});
+
 test('a rate limit one swarm reports slows every queue down', async (t) => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-runner-ws-'));
   const { queues } = fleet(t, () => 'rate-limit');

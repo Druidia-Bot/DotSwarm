@@ -5,7 +5,7 @@ import { DEFAULTS, LIMITS, NODE_NEEDED, VERSION, deepseekKeySource, dshCurrent, 
 import { clearHalt, clearProviderHold, liveSlots, providerHold, readHalt } from './control.mjs';
 import { agentName, kinds, plan, specialists } from './planning.mjs';
 import { dispatch } from './hybrid.mjs';
-import { FINDING_TYPES } from './findings.mjs';
+import { MEMBER_FINDING_TYPES } from './findings.mjs';
 import { review, reasons } from './outcomes.mjs';
 import { QueueManager } from './queue-runner.mjs';
 import { serveStdio } from './mcp.mjs';
@@ -173,7 +173,7 @@ const TOOLS = [
         swarm_id: { type: 'string' },
         message: { type: 'string', maxLength: 4000, description: 'Self-contained finding, concrete and short, with paths and evidence. Omit to read.' },
         author: { type: 'string', description: 'Required with message: your own agent name, such as dotswarm-reviewer.' },
-        type: { type: 'string', enum: FINDING_TYPES.filter((t) => t !== 'steer'), description: 'Required with message. When reading, only entries of this type.' },
+        type: { type: 'string', enum: MEMBER_FINDING_TYPES, description: 'Required with message. When reading, only entries of this type.' },
         scope: { type: 'string', description: 'Required with message: the path prefix, module or topic concerned; coordinator for a question to the coordinator. When reading, only this scope.' },
         to_lead: { type: 'boolean', description: 'With message: also wake the Lead with it. Use when the team must act on it now.' },
         since: { type: 'string', description: 'When reading: the last finding id you saw, such as F-012.' },
