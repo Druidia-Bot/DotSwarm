@@ -21,6 +21,7 @@ Return each item as built, changed (how and why) or not built (why), the commits
 # Lean context: this agent needs none of these.
 [features]
 memories = false
+plugins = false
 apps = false
 tool_suggest = false
 multi_agent = false

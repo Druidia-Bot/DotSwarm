@@ -53,7 +53,6 @@ test('folds named subagents, task owners, and messages as harness 0.2.2 records 
   assert.deepEqual(s.roster()[1], { name: 'worker', role: 'teammate', phase: 'finished', status: 'idle', description: 'does work', toolCalls: 1 });
   assert.deepEqual(s.taskBoard().map((t) => t.owner), ['worker', 'reviewer/checker'], 'the recorded owner name wins over a session id');
   assert.deepEqual(s.mail.recent, [{ id: 'c1', from: 'worker', to: 'lead', preview: 'done' }]);
-  assert.equal(s.subagentsFinished[0].text, 'bye');
   // Work sent to a finished teammate starts it again.
   s.apply(ev('w1', 'turn/start', { turn: 2 }));
   assert.equal(s.roster()[1].phase, 'active');

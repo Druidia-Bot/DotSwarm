@@ -27,6 +27,7 @@ Do not start other agents or swarms. Return the counts per outcome or the list o
 # Lean context: this agent needs none of these.
 [features]
 memories = false
+plugins = false
 apps = false
 tool_suggest = false
 multi_agent = false

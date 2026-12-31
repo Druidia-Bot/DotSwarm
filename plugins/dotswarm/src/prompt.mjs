@@ -24,18 +24,6 @@ function bullet(items) {
 }
 
 /**
- * @param {object} spec
- * @param {string} spec.swarmId
- * @param {string} spec.objective
- * @param {string} [spec.plan]
- * @param {string[]} [spec.acceptanceCriteria]
- * @param {string} [spec.context]
- * @param {number} spec.maxAgents
- * @param {string[]} [spec.roles]
- * @param {string} spec.workspace
- * @param {boolean} [spec.isolated]
- */
-/**
  * Section handed to a new Lead when the runtime cannot reattach to the old session.
  * @param {object} resume
  * @param {string} resume.fromSwarmId
@@ -198,6 +186,18 @@ function modeSection(spec) {
   return '';
 }
 
+/**
+ * @param {object} spec
+ * @param {string} spec.swarmId
+ * @param {string} spec.objective
+ * @param {string} [spec.plan]
+ * @param {string[]} [spec.acceptanceCriteria]
+ * @param {string} [spec.context]
+ * @param {number} spec.maxAgents
+ * @param {string[]} [spec.roles]
+ * @param {string} spec.workspace
+ * @param {boolean} [spec.isolated]
+ */
 export function buildLeadPrompt(spec) {
   const criteria = spec.acceptanceCriteria?.length
     ? bullet(spec.acceptanceCriteria)

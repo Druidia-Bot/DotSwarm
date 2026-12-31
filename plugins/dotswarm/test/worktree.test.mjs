@@ -159,6 +159,8 @@ test('a burst of tool errors still wakes the coordinator late in a long run', as
   swarm.phase = 'running';
   const waiting = swarm.waitForAttention(4000);
   for (let i = 0; i < 3; i += 1) toolError('FS_NOT_OBSERVED');
+  const pending = new Promise((resolve) => setTimeout(resolve, 100, 'pending'));
+  assert.equal(await Promise.race([waiting, pending]), 'pending', 'the harness\'s own guards are not failures');
   for (let i = 0; i < 3; i += 1) toolError('EPERM');
   assert.equal(await waiting, 'tool-errors');
 });

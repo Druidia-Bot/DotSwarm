@@ -96,6 +96,10 @@ test('the harness sets which Node versions a swarm can run on', () => {
   const engines = (file) => JSON.parse(fs.readFileSync(path.join(config.ROOT, file), 'utf8'));
   assert.equal(engines('package.json').engines.node, range);
   assert.equal(engines('harness-lock.json').packages[`node_modules/${config.DSH_PACKAGE}`].engines.node, range, 'the range the pinned harness declares');
+  for (const file of ['README.md', 'install-codex.sh', 'install-codex.ps1']) {
+    const text = fs.readFileSync(path.join(config.ROOT, '..', '..', file), 'utf8');
+    for (const floor of config.NODE_FLOORS) assert.ok(text.includes(floor), `${file} names Node ${floor}`);
+  }
 });
 
 test('a harness or profile left by an older release is not taken for the current one', () => {

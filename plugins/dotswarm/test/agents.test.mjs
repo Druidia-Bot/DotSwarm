@@ -70,8 +70,9 @@ test('the judge and the builder of the enhance skill have the same instructions 
     assert.match(md, new RegExp(`^model: ${claude}$`, 'm'));
     assert.match(toml, new RegExp(`^model = "${codex}"$`, 'm'));
     assert.doesNotMatch(body, /swarm_/);
+    assert.match(md, /^tools: Read, Grep, Glob, Bash, Write, Edit$/m, `${name} starts no agents or swarms`);
+    assert.match(toml, /^\[features\]\n(?:\w+ = \w+\n)*plugins = false$/m, `${name} loads no plugin tools`);
   }
-  assert.match(read('dotswarm-judge.md'), /^tools: Read, Grep, Glob, Bash, Write, Edit$/m, 'the judge starts no agents or swarms');
 });
 
 test('the designer, reviewer and writer share a team ledger on both hosts, and nothing else of the swarm', () => {

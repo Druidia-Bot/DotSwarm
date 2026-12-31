@@ -91,13 +91,13 @@ const OWNER_HEARTBEAT_MS = 30_000;
 const LIMIT_POLL_MS = 5000;
 const OWNER_STALE_MS = 4 * OWNER_HEARTBEAT_MS;
 
+const SWARM_ID = /^sw-[A-Za-z0-9-]+$/;
+
 /**
  * Whether the server process recorded in a swarm's state.json still owns it. The pid must be
  * alive and its heartbeat recent, so a reused pid or a rebooted machine reads as gone. Our own
  * pid never counts: a swarm this process owns is already in its manager.
  */
-const SWARM_ID = /^sw-[A-Za-z0-9-]+$/;
-
 export function ownerAlive(owner, now = Date.now()) {
   const pid = Number(owner?.pid);
   if (pid === process.pid || !(now - Date.parse(owner?.heartbeatAt) < OWNER_STALE_MS)) return false;
@@ -260,10 +260,6 @@ export class Swarm {
   }
 
   /**
-   * Rebuild a swarm from disk after the server process that owned it is gone.
-   * It is read-only: status, inspect, and result work from the event log; steer and stop do not.
-   */
-  /**
    * One list row for a swarm on disk, from its spec and saved state alone. Replaying a log costs
    * time in proportion to its size, and a machine keeps hundreds of them, so listing never does it.
    */
@@ -284,6 +280,10 @@ export class Swarm {
     };
   }
 
+  /**
+   * Rebuild a swarm from disk after the server process that owned it is gone. Status, inspect, and
+   * result work from the event log, and stop marks it stopped; it cannot be steered.
+   */
   static fromDisk(id) {
     const dir = path.join(swarmsDir(), id);
     const spec = readJson(path.join(dir, 'spec.json'));

@@ -83,7 +83,7 @@ Read the Lead's summary, verification, `openQuestions`, `ownerQuestions` and `le
 
 ## Specialist subagents
 
-Use your host's subagent tool to give a specialist the brief, relevant examples and exact files to produce. Hosts may namespace the agents as `dotswarm:<name>`. These agents return paths and a short summary. If one is missing, run `swarm_setup`.
+Use your host's subagent tool to give a specialist the brief, relevant examples and exact files to produce. Hosts may namespace the agents as `dotswarm:<name>`. These agents return paths and a short summary. If one is missing: on Codex, run `swarm_setup` and start a new session; on a host that loads the plugin's own agents, update or reinstall the plugin.
 
 - `dotswarm-designer` handles visual direction, brand, the first instance of a page type and judging screenshots.
 - `dotswarm-reviewer` checks a specific revision independently and returns evidence without editing or accepting it.

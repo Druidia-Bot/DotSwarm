@@ -137,7 +137,7 @@ DEEPSEEK_API_KEY=...
 /plugin install dotswarm@dotswarm
 ```
 
-To update it later, run `claude plugin marketplace update dotswarm` and `claude plugin update dotswarm@dotswarm`, then restart Claude Code. The plugin provides `dotswarm:dotswarm-designer`, `dotswarm:dotswarm-writer` and `dotswarm:dotswarm-reviewer` there.
+To update it later, run `claude plugin marketplace update dotswarm` and `claude plugin update dotswarm@dotswarm`, then restart Claude Code. The plugin provides five agents there: `dotswarm:dotswarm-designer`, `dotswarm:dotswarm-writer`, `dotswarm:dotswarm-reviewer`, `dotswarm:dotswarm-judge` and `dotswarm:dotswarm-builder`.
 
 ## Updating
 
@@ -168,7 +168,7 @@ Then start a new Codex session (open sessions keep the old version) and ask it t
 | `swarm_stop` | shut the runtime down; workspace changes stay. `remove_worktree: true` also deletes the swarm's worktree and branch once its patch is applied |
 | `swarm_resume` | Continue a detached or finished swarm in the same workspace. With mode and design unchanged, the Lead can reopen its session and restart any teammates it still needs. If the session cannot reopen or either setting changes, a new Lead gets the previous board, ledger, and last report. `resumed` says which happened and why. An idle swarm is stopped first. A swarm another live server owns cannot be resumed here. `token_budget` and `max_minutes` replace the limits for the continuation, which is how a swarm stopped at its budget carries on. |
 | `swarm_queue_add` | run many independent jobs as swarms in parallel: one small swarm per job (each build or refactor job in its own worktree), `concurrency` at a time, retried up to `max_attempts`, each capped by `token_budget` and `max_minutes`; `brief_words` sets the length of each brief; omit `queue_id` to create a queue, pass it to add jobs |
-| `swarm_queue_status` | compressed state of a queue; `wait_ms` blocks until it needs you and `wake` names the reason (`question`, `job-failed`, `provider-quota`, `drained`, `halted`, `stopped`, `driven-elsewhere`, `timeout`); `since_seq` reports each ended job once, 20 rows at most per call; called with a `queue_id` whose server process is gone, it takes the queue over |
+| `swarm_queue_status` | compressed state of a queue; `wait_ms` blocks until it needs you and `wake` names the reason (`question`, `job-failed`, `provider-quota`, `drained`, `halted`, `stopped`, `driven-elsewhere`, `timeout`, and with `wake_on: "any"` also `job-finished`); `since_seq` reports each ended job once, 20 rows at most per call; called with a `queue_id` whose server process is gone, it takes the queue over |
 | `swarm_queue_merge` | apply accepted jobs' patches to the checkout, checked one at a time so a patch that does not fit changes nothing and is listed with its reason; `redo_conflicts` sends those jobs back to be redone on the merged checkout |
 | `swarm_queue_stop` | cancel every job that has not finished, stop the running swarms, and optionally remove job worktrees; finished jobs keep their patches |
 | `swarm_halt` | the kill switch: stops every swarm in every DotSwarm server process on the machine and lets nothing start until it is lifted |
@@ -235,7 +235,7 @@ A swarm is cheap and thorough, but it cannot generate images and its taste is we
 | `dotswarm-judge` | `gpt-6.3-astra`, high | the enhance skill: ruling on review findings, and the final review |
 | `dotswarm-builder` | `gpt-6.2-sol`, high | the enhance skill: building the accepted plan |
 
-Each starts lean (memories, app guidance and the skills catalog are off) and returns paths and a summary, never content. The designer, reviewer and writer keep plugins on so they can reach `swarm_ledger`: when an assignment names a swarm id, they read that team's findings ledger, record decisions, warnings, failures and questions in it under their own name, and can send an entry to the Lead as a message. The imager runs without plugins.
+Each starts lean (memories, app guidance and the skills catalog are off) and returns paths and a summary, never content. The designer, reviewer and writer keep plugins on so they can reach `swarm_ledger`: when an assignment names a swarm id, they read that team's findings ledger, record decisions, warnings, failures and questions in it under their own name, and can send an entry to the Lead as a message. The imager, judge and builder run without plugins.
 
 To use other models, put your choices in `<data dir>/agents.json`; they are applied every time the agents are refreshed, so they survive updates while the instructions keep improving:
 

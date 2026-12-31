@@ -70,7 +70,7 @@ export async function connectDotbot({ env = process.env, importModule = (url) =>
   }
 }
 
-/** The operations DotSwarm uses, over an already-configured DotBot client. Exported for tests. */
+/** The operations DotSwarm uses, over an already-configured DotBot client. */
 export function createDotbot({ client, api, keys, capabilities, baseUrl, limits = {} }) {
   const limit = { ...DOTBOT_LIMITS, ...limits };
   return {

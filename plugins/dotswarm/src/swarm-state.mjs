@@ -13,11 +13,6 @@ const TEXT_CAP = 4000;
 // run near 9 characters each when most of them are citations.
 const LEAD_TEXT_CAP = 1_000_000;
 
-const SIGNIFICANT = new Set([
-  'team/member', 'team/task', 'team/message/queued', 'team/message/delivered',
-  'subagent/catalog', 'assistant/message', 'turn/end',
-]);
-
 function parseArguments(raw) {
   if (raw && typeof raw === 'object') return raw;
   try { return JSON.parse(raw); } catch { return {}; }
@@ -64,13 +59,10 @@ export class SwarmState extends EventEmitter {
     this.members = new Map(); // name -> member snapshot + sessionId
     this.tasks = new Map(); // task id -> snapshot
     this.mail = { queued: 0, delivered: 0, recent: [] };
-    this.receipts = new Set();
     this.userMessageIds = new Set(); // prompts actually claimed by a Lead turn
-    this.subagentsFinished = [];
     this.errors = [];
     // Every tool error by code. `errors` keeps only the latest few, so bursts are counted here.
     this.errorCounts = new Map();
-    this.eventCount = 0;
     this.lastEventAt = null;
     this.lastRootTurnEnd = null;
     // The error that ended the Lead's latest turn, until the Lead starts another turn.
@@ -116,18 +108,10 @@ export class SwarmState extends EventEmitter {
     } else if (method === 'subagent.finished') {
       const member = this.#memberOf(params.childSessionId);
       if (member) member.phase = params.status === 'ok' ? 'finished' : 'failed';
-      this.subagentsFinished.push({
-        session: params.childSessionId,
-        name: this.nameFor(params.childSessionId),
-        status: params.status,
-        stopReason: params.stopReason,
-        text: textOf(params.lastAssistantMessage).slice(0, TEXT_CAP),
-      });
       significant = true;
     } else if (method === 'session.event') {
       significant = this.#applyEvent(params.sessionId, params.event);
     }
-    this.eventCount += 1;
     this.lastEventAt = new Date().toISOString();
     if (significant) this.emit('change');
   }
@@ -158,9 +142,6 @@ export class SwarmState extends EventEmitter {
         member.role = 'teammate';
         return true;
       }
-      case 'subagent/descriptor':
-        if (data.agentModel) s.model = data.agentModel;
-        return false;
       // Harness versions before 0.2.1 recorded the roster and the mailbox as team events.
       case 'team/member': {
         const m = data.member;
@@ -189,9 +170,6 @@ export class SwarmState extends EventEmitter {
       case 'team/message/delivered':
         this.mail.delivered += 1;
         return true;
-      case 'agent/inbox/spliced':
-        for (const inserted of data.inserted ?? []) if (inserted?.id) this.receipts.add(inserted.id);
-        return false;
       case 'user/message':
         if (sessionId === this.rootSessionId && data.id) this.userMessageIds.add(data.id);
         return false;
@@ -243,7 +221,7 @@ export class SwarmState extends EventEmitter {
         }
         return true;
       default:
-        return SIGNIFICANT.has(event.type);
+        return false;
     }
   }
 
