@@ -13,7 +13,7 @@ import { invalidateReview, recordInterruption } from './outcomes.mjs';
 import { swarmPatch } from './profile.mjs';
 import { buildLeadPrompt, buildPeerPrompt, buildReattachPrompt, buildSteerPrompt, parseReport } from './prompt.mjs';
 import { Questions } from './questions.mjs';
-import { OWNER_HEARTBEAT_MS, readRecord, replayEvents, saveState, saveStopped, swarmDir } from './swarm-record.mjs';
+import { OWNER_HEARTBEAT_MS, readRecord, replayEvents, saveSpec, saveState, saveStopped, swarmDir } from './swarm-record.mjs';
 import { inspectSwarm, swarmCost, swarmResult, swarmStatus } from './swarm-report.mjs';
 import { SwarmState, providerTrouble } from './swarm-state.mjs';
 import { createWorktree, removeWorktree } from './worktree.mjs';
@@ -176,7 +176,7 @@ export class Swarm {
       this.persist();
       const patchFile = path.join(this.dir, 'swarm.patch.yml');
       fs.writeFileSync(patchFile, swarmPatch({ findingsFile: this.findings.file, swarmId: this.id }));
-      fs.writeFileSync(path.join(this.dir, 'spec.json'), JSON.stringify({ ...this.spec, workspace: this.workspace, branch: this.branch }, null, 2));
+      saveSpec(this.id, { ...this.spec, workspace: this.workspace, branch: this.branch });
 
       this.client = this.launch({ swarm: this, patchFile });
       this.client.on('notification', (n) => {

@@ -30,6 +30,11 @@ function ownerAlive(owner, now = Date.now()) {
   return pidAlive(pid);
 }
 
+/** Save what the swarm was started with, once its workspace is settled. */
+export function saveSpec(id, spec) {
+  fs.writeFileSync(path.join(swarmDir(id), 'spec.json'), JSON.stringify(spec, null, 2));
+}
+
 /**
  * Save the state of a swarm this process runs, signed as its owner, which lets another server process
  * tell it from one whose owner is gone. Never seen half written: that process reads this file.
