@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { fileURLToPath } from 'node:url';
 import { ROOT } from '../src/config.mjs';
+import { tempDir } from './tmp.mjs';
 
 test('the Codex plugin launcher starts the MCP server, installs the subagents, and exposes the swarm tools', async (t) => {
-  const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-server-home-'));
-  const dataHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-server-test-'));
+  const codexHome = tempDir('dotswarm-server-home-');
+  const dataHome = tempDir('dotswarm-server-test-');
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [path.join(ROOT, 'server.mjs')],
@@ -93,8 +93,8 @@ test('with a DotBot client and key the coordinator gets skill search and a skill
     args: [path.join(ROOT, 'server.mjs')],
     env: {
       ...process.env,
-      DOTSWARM_HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-server-dotbot-')),
-      CODEX_HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-server-dotbot-home-')),
+      DOTSWARM_HOME: tempDir('dotswarm-server-dotbot-'),
+      CODEX_HOME: tempDir('dotswarm-server-dotbot-home-'),
       DOTSWARM_DOTBOT_CLIENT: fileURLToPath(new URL('./fixtures/fake-dotbot-client.mjs', import.meta.url)),
       DOTBOT_API_KEY: 'dot_test',
     },
@@ -119,14 +119,14 @@ test('with a DotBot client and key the coordinator gets skill search and a skill
 });
 
 test('the first swarm of a release sets the computer up by itself, and a missing key is asked for first', async (t) => {
-  const dataHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-server-profile-'));
+  const dataHome = tempDir('dotswarm-server-profile-');
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [path.join(ROOT, 'server.mjs')],
     env: {
       ...process.env,
       DOTSWARM_HOME: dataHome,
-      CODEX_HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-server-profile-home-')),
+      CODEX_HOME: tempDir('dotswarm-server-profile-home-'),
       DOTSWARM_DSH_BIN: fileURLToPath(new URL('./fixtures/fake-dsh.mjs', import.meta.url)),
       DEEPSEEK_API_KEY: '',
       DOTSWARM_DOTBOT_CLIENT: '',
@@ -152,13 +152,13 @@ test('the first swarm of a release sets the computer up by itself, and a missing
 });
 
 test('a host that loads plugin agents itself gets no Codex agents and is told which subagents it has', async () => {
-  const codexHome = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-server-host-')), 'codex');
+  const codexHome = path.join(tempDir('dotswarm-server-host-'), 'codex');
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [path.join(ROOT, 'server.mjs')],
     env: {
       ...process.env,
-      DOTSWARM_HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-server-host-data-')),
+      DOTSWARM_HOME: tempDir('dotswarm-server-host-data-'),
       CODEX_HOME: codexHome,
       DOTSWARM_DOTBOT_CLIENT: '',
       DOTBOT_API_KEY: '',

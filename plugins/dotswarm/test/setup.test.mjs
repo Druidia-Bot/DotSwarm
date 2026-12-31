@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { beforeEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { tempDir } from './tmp.mjs';
 
 process.env.DOTSWARM_MAX_SWARMS = '';
 const { DSH_PACKAGE, DSH_VERSION, VERSION, controlDir, dshBin, dshCurrent, harnessDir, installMarker, profileDir } = await import('../src/config.mjs');
@@ -20,7 +21,7 @@ const write = (file, data) => { fs.mkdirSync(path.dirname(file), { recursive: tr
 const elsewhere = (age = 0) => ({ pid: process.ppid, heartbeatAt: new Date(Date.now() - age).toISOString() });
 
 beforeEach(() => {
-  process.env.DOTSWARM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-setup-'));
+  process.env.DOTSWARM_HOME = tempDir('dotswarm-setup-');
   process.env.DOTSWARM_DSH_BIN = fake;
   delete process.env.FAKE_DSH_MODE;
 });
@@ -102,7 +103,7 @@ test('an install that was cut short is repaired', async (t) => {
   fs.writeFileSync(installMarker(), '');
   assert.equal(dshCurrent(), false);
   // An npm that puts a working one there.
-  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-npm-'));
+  const bin = tempDir('dotswarm-npm-');
   const script = path.join(bin, 'npm.mjs');
   fs.writeFileSync(script, `import fs from 'node:fs'; fs.copyFileSync(${JSON.stringify(fake)}, ${JSON.stringify(dshBin())}); fs.appendFileSync(${JSON.stringify(path.join(bin, 'calls'))}, 'x');`);
   fs.writeFileSync(path.join(bin, 'npm.cmd'), `@"${process.execPath}" "${script}"`);

@@ -66,7 +66,13 @@ async function smoke() {
   );
   await again.stop();
   print(checks.map(([label, ok]) => ({ label, ok: Boolean(ok) })));
-  if (!checks.every(([, ok]) => ok)) process.exitCode = 1;
+  if (!checks.every(([, ok]) => ok)) {
+    // The workspace is the evidence of what went wrong, so it stays.
+    process.exitCode = 1;
+  } else if (!positional[0]) {
+    // One we made is scratch; one the caller named is theirs to keep.
+    fs.rmSync(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
 }
 
 try {

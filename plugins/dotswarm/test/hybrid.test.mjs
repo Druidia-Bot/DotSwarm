@@ -7,13 +7,14 @@ import { test } from 'node:test';
 import { outsideScope, plan, scopes, sensitivePath } from '../src/planning.mjs';
 import { dispatch } from '../src/hybrid.mjs';
 import { ROOT } from '../src/config.mjs';
+import { tempDir } from './tmp.mjs';
 
-const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-routing-'));
+const workspace = tempDir('dotswarm-routing-');
 process.env.DOTSWARM_HOME = workspace;
 const missing = { codex: true, requireRuntime: () => { throw new Error('Missing provider key'); } };
 
 function tempGitRepo() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-dispatch-repo-'));
+  const dir = tempDir('dotswarm-dispatch-repo-');
   const run = (args) => execFileSync('git', args, { cwd: dir, windowsHide: true, stdio: 'pipe' });
   run(['init', '-q']);
   run(['config', 'user.email', 't@example.com']);

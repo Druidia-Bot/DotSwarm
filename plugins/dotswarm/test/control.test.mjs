@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { tempDir } from './tmp.mjs';
 
-process.env.DOTSWARM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-control-test-'));
+process.env.DOTSWARM_HOME = tempDir('dotswarm-control-test-');
 delete process.env.DOTSWARM_MAX_SWARMS;
 const { ROOT, controlDir, limitOf, maxSwarms } = await import('../src/config.mjs');
 const control = await import('../src/control.mjs');
@@ -107,7 +107,7 @@ test('a limit comes from the caller, then the user\'s environment, then the buil
 });
 
 test('a lock taken over after going stale is not released by its previous holder', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-lock-test-'));
+  const dir = tempDir('dotswarm-lock-test-');
   const file = path.join(dir, 'ledger.jsonl');
   const lockFile = `${file}.lock`;
   const marker = path.join(dir, 'marker');
@@ -155,12 +155,11 @@ try {
     assert.equal(fs.existsSync(lockFile), false, 'the new holder releases its own lock');
   } finally {
     child.kill();
-    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test('a live slot is not deleted by a status read while its heartbeat is renewed', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-slot-race-'));
+  const dir = tempDir('dotswarm-slot-race-');
   const marker = path.join(dir, 'marker');
   const childFile = path.join(dir, 'renewer.mjs');
   const id = `sw-live-${process.pid}`;
@@ -201,6 +200,5 @@ fs.writeFileSync(marker + '.done', '');
   } finally {
     child.kill();
     fs.rmSync(slotFile, { force: true });
-    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

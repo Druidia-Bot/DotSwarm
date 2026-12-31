@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -9,9 +8,10 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { Findings } from '../src/findings.mjs';
 import { ROOT } from '../src/config.mjs';
+import { tempDir } from './tmp.mjs';
 
 test('ledger appends numbered rows and filters by scope and type', () => {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'findings-')), 'f.jsonl');
+  const file = path.join(tempDir('findings-'), 'f.jsonl');
   const f = new Findings(file);
   assert.deepEqual(f.list(), []);
   const a = f.append({ author: 'lead', type: 'decision', scope: 'plan', message: 'three tasks' });
@@ -28,7 +28,7 @@ test('ledger appends numbered rows and filters by scope and type', () => {
 });
 
 test('findings MCP server serves record_finding and list_findings over stdio', async () => {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'findings-')), 'f.jsonl');
+  const file = path.join(tempDir('findings-'), 'f.jsonl');
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [path.join(ROOT, 'src', 'findings-server.mjs')],
@@ -67,7 +67,7 @@ test('findings MCP server serves record_finding and list_findings over stdio', a
 });
 
 test('writers in separate processes never hand out the same id', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'findings-race-'));
+  const dir = tempDir('findings-race-');
   const file = path.join(dir, 'f.jsonl');
   const writer = path.join(dir, 'writer.mjs');
   fs.writeFileSync(writer, `import { Findings } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'src', 'findings.mjs')).href)};
