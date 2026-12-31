@@ -5,7 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import {
   DEFAULTS, DSH_PACKAGE, DSH_VERSION, NODE_NEEDED, VERSION, dataDir, deepseekKeySource, dshBin, dshCurrent, dshHome,
-  dshInstalled, harnessDir, harnessLockFile, installedDshVersion, keyFile, maxSwarms, nodeSupported, profileDir, withheldEnvNames,
+  dshInstalled, harnessDir, harnessLockFile, installMarker, installedDshVersion, keyFile, maxSwarms, nodeSupported, profileDir, withheldEnvNames,
 } from './config.mjs';
 import { liveSlots, readHalt, readSetup, recordSetup, withSetup } from './control.mjs';
 import { agentsStatus, codexHome, installAgents } from './agents.mjs';
@@ -36,6 +36,14 @@ export function harnessLockCurrent() {
 export async function installHarness() {
   const dir = harnessDir();
   fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(installMarker(), '');
+  const locked = await npmInstall(dir);
+  fs.rmSync(installMarker());
+  return { locked };
+}
+
+/** @returns {Promise<boolean>} whether the shipped lockfile was used */
+async function npmInstall(dir) {
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
     name: 'dotswarm-harness',
     private: true,
@@ -52,12 +60,12 @@ export async function installHarness() {
     fs.copyFileSync(harnessLockFile(), lock);
     try {
       await npm('npm ci --ignore-scripts --no-audit --no-fund');
-      return { locked: true };
+      return true;
     } catch { /* fall through to an unlocked install */ }
   }
   fs.rmSync(lock, { force: true });
   await npm('npm install --ignore-scripts --no-audit --no-fund --save-exact');
-  return { locked: false };
+  return false;
 }
 
 /**
@@ -85,18 +93,17 @@ async function setUp({ reinstall = false, agents: withAgents = true, log = () =>
 
     if (!nodeSupported()) throw new Error(`the DeepSeek Harness needs ${NODE_NEEDED}; this server runs on Node ${process.versions.node}. Update Node, restart the session, and run setup again`);
     let locked = null;
-    const install = async () => {
-      const had = installedDshVersion();
-      const open = liveSlots();
-      if (had && open.length) {
-        throw notReady(`${open.length} running swarm(s) still use the installed harness ${had}: ${open.join(', ')}. Wait until they finish or stop them, then try again`);
-      }
-      recordSetup(VERSION, false);
+    const install = !dshCurrent() || (reinstall && !process.env.DOTSWARM_DSH_BIN);
+    const had = installedDshVersion();
+    const open = liveSlots();
+    if (install && had && open.length) {
+      throw notReady(`${open.length} running swarm(s) still use the installed harness ${had}: ${open.join(', ')}. Wait until they finish or stop them, then try again`);
+    }
+    recordSetup(VERSION, false);
+    if (install) {
       log(`Installing ${DSH_PACKAGE}@${DSH_VERSION} into ${harnessDir()}${had ? ` (replacing ${had})` : ''} (a few minutes) ...`);
       ({ locked } = await installHarness());
-    };
-    if (!dshCurrent() || (reinstall && !process.env.DOTSWARM_DSH_BIN)) await install();
-    recordSetup(VERSION, false);
+    }
     step(`harness ${DSH_PACKAGE}@${DSH_VERSION}`, dshCurrent(),
       `${dshBin()}${locked === false ? ' (installed without the shipped lockfile)' : ''}`);
     if (!dshCurrent()) throw new Error(`harness install did not produce ${DSH_PACKAGE}@${DSH_VERSION} (found ${installedDshVersion() ?? 'nothing'})`);
@@ -105,14 +112,9 @@ async function setUp({ reinstall = false, agents: withAgents = true, log = () =>
     writeProfileFiles();
     step(`profile ${profileDir()}`, profileCurrent());
 
-    let profile = await verifyProfile();
-    if (!profile.ok && locked === null && !process.env.DOTSWARM_DSH_BIN) {
-      // An install that was cut short has the right version number and cannot run.
-      await install();
-      profile = await verifyProfile();
-    }
+    const profile = await verifyProfile();
     step('profile composes with the sdk server and Agent Teams switched on', profile.ok, JSON.stringify(profile.rows));
-    if (!profile.ok) throw new Error(`the swarm profile does not work with the harness: ${profile.cause}`);
+    if (!profile.ok) throw new Error(`the swarm profile does not work with the harness: ${profile.cause}. If the harness is damaged, swarm_setup with reinstall true replaces it`);
     recordSetup(VERSION, true);
 
     const key = deepseekKeySource();

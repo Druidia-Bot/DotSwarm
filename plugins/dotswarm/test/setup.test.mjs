@@ -6,7 +6,7 @@ import { beforeEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 process.env.DOTSWARM_MAX_SWARMS = '';
-const { DSH_PACKAGE, DSH_VERSION, VERSION, controlDir, dshBin, harnessDir, profileDir } = await import('../src/config.mjs');
+const { DSH_PACKAGE, DSH_VERSION, VERSION, controlDir, dshBin, dshCurrent, harnessDir, installMarker, profileDir } = await import('../src/config.mjs');
 const { readSetup } = await import('../src/control.mjs');
 const { profileCurrent } = await import('../src/profile.mjs');
 const { ensureSetup, runSetup } = await import('../src/setup.mjs');
@@ -93,11 +93,14 @@ test('a setup that fails starts nothing and is tried again', async () => {
 
 test('an install that was cut short is repaired', async (t) => {
   delete process.env.DOTSWARM_DSH_BIN;
-  // The right version number, and a program that cannot run.
+  // The right version number, a program that starts, and the marker of an install that never finished.
   const dsh = path.join(harnessDir(), 'node_modules', ...DSH_PACKAGE.split('/'));
   write(path.join(dsh, 'package.json'), { version: DSH_VERSION, type: 'module' });
   fs.mkdirSync(path.dirname(dshBin()), { recursive: true });
-  fs.writeFileSync(dshBin(), 'import "./missing.js";');
+  fs.copyFileSync(fake, dshBin());
+  assert.equal(dshCurrent(), true);
+  fs.writeFileSync(installMarker(), '');
+  assert.equal(dshCurrent(), false);
   // An npm that puts a working one there.
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'dotswarm-npm-'));
   const script = path.join(bin, 'npm.mjs');
@@ -109,7 +112,7 @@ test('an install that was cut short is repaired', async (t) => {
   t.after(() => { process.env.PATH = PATH; });
   assert.match(await ensureSetup(), /set itself up/);
   assert.equal(fs.readFileSync(path.join(bin, 'calls'), 'utf8'), 'x', 'installed once');
-  assert.equal(readSetup().complete, true);
+  assert.equal(dshCurrent(), true);
 });
 
 test('a setup slower than a tool call carries on by itself and starts nothing', async () => {

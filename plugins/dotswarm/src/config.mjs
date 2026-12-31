@@ -177,7 +177,12 @@ export function installedDshVersion() {
 /** Whether the harness is present and is the pinned version (an override is taken as is). */
 export function dshCurrent() {
   if (!dshInstalled()) return false;
-  return Boolean(process.env.DOTSWARM_DSH_BIN) || installedDshVersion() === DSH_VERSION;
+  return Boolean(process.env.DOTSWARM_DSH_BIN) || (installedDshVersion() === DSH_VERSION && !fs.existsSync(installMarker()));
+}
+
+/** There while npm installs the harness. One left behind means the install was cut short: the version is right and packages are missing. */
+export function installMarker() {
+  return path.join(harnessDir(), 'installing');
 }
 
 /** npm lockfile for the pinned harness, shipped with the plugin so its whole dependency tree is pinned. */

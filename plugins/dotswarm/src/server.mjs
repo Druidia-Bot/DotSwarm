@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The MCP server the coordinator (the model running the Codex session) talks to.
 // A small set of tools; everything below them is the DeepSeek Harness Agent Teams runtime.
-import { DEFAULTS, LIMITS, NODE_NEEDED, VERSION,  maxSwarms, nodeSupported } from './config.mjs';
+import { DEFAULTS, LIMITS, NODE_NEEDED, VERSION, maxSwarms, nodeSupported } from './config.mjs';
 import { clearHalt, clearProviderHold, liveSlots, providerHold, readHalt } from './control.mjs';
 import { agentName, kinds, plan, specialists } from './planning.mjs';
 import { dispatch } from './hybrid.mjs';
