@@ -24,12 +24,13 @@ What the user may add:
    - the user's own words for this request, and the questions to answer. By default: How do we improve it? What are the gotchas? Is it clean, free of duplication, forward thinking and maintainable? Is anything missing from the core structure?
    - the growth test: one sentence, from the vision, on what the project must still handle later, such as many more plugins, customers or contributors
    - decisions already settled, work already planned, and findings earlier records fixed or rejected
+   - the shape of the code and the older drift, from the last Enhance record when there is one
    - files to read first, commands that are safe to run and the baseline results
    - what must not be touched
 
 ## 2. Review
 
-DeepSeek does this step. If `swarm_doctor` says it is not ready, tell the user what is missing and stop. Do not substitute another model without asking.
+DeepSeek does this step. DotSwarm sets itself up when the first swarm starts, which can take a few minutes after an update. If it cannot start, such as without a key, tell the user what is missing and stop. Do not substitute another model without asking.
 
 Choose the angles that fit the project. Use up to twelve for a large codebase and fewer for a small one, so that no reviewer lacks real code to read.
 
@@ -69,7 +70,7 @@ Do not read the briefs yourself. That is the judge's work, and doing it twice is
 
 Start the `dotswarm-judge` subagent with an assignment to rule on the findings. Hosts may name it `dotswarm:dotswarm-judge`. Give it the charter, the checkout, the brief paths, anything you already reproduced and the path of the record. The record goes where the project keeps such reports, otherwise `docs/enhance/<date>.md`.
 
-Then read the record. Check the most severe claims against the code yourself, and overrule the judge where the evidence says so. If the repository is public, move the details of any security problem that will not be fixed in this run out of the record and tell the user directly. Commit the record on the branch.
+Then read the record. It must have the shape of the code as well as the plan, because the final review measures against it. Check the most severe claims against the code yourself, and overrule the judge where the evidence says so. If the repository is public, move the details of any security problem that will not be fixed in this run out of the record and tell the user directly. Commit the record on the branch.
 
 If nothing was accepted, say so and finish. That is a good result.
 
@@ -79,15 +80,17 @@ Start one `dotswarm-builder` subagent with the checkout, the branch, the path of
 
 ## 5. Final review
 
-Start a **new** `dotswarm-judge`, never the one that wrote the plan, with an assignment to review the improvements. Give it the charter, the record, the builder's reply and the commit range from the start of the branch. Confirm afterwards that it changed no files.
+Start a **new** `dotswarm-judge`, never the one that wrote the plan, with an assignment to review the improvements. Give it the charter with the vision and the growth test, the record, the builder's reply and the commit range from the start of the branch. Confirm afterwards that it changed no files.
 
-Send the problems you agree with back to the same builder. Then ask the same final judge to check only those fixes. Stop there: report whatever is still open instead of starting another round.
+This review is what keeps the code from drifting over many runs. Its reply must answer all four questions: is it correct, is it good code, does it look ahead, does it serve the vision. Each needs evidence, followed by the drift it found and a verdict. If an answer is missing or only asserts that the tests pass, ask for it.
+
+Send the problems you agree with back to the same builder, every must fix included. Drift the run introduced is fixed now, not left for later. Then ask the same final judge to check only those fixes and give its verdict again. Stop there: report whatever is still open instead of starting another round.
 
 ## 6. Finish
 
 1. Run the project's full checks yourself and compare them with the baseline.
-2. Add "What was built" to the record: items built, changed or left out, what the final review found, and the check results. Commit it.
-3. Tell the user, in plain words: the answers to their questions, what changed and why it matters, the check results, anything unverified, the branch name, and the judge's owner decisions as one numbered list with a recommendation for each.
+2. Add "What was built" to the record: items built, changed or left out, the final judge's four answers and verdict, what was fixed because of it, the older drift for the next run, and the check results. Apply its corrections to the shape of the code. Commit it.
+3. Tell the user, in plain words: the answers to their questions, what changed and why it matters, the final judge's verdict on quality and direction, the check results, anything unverified, the branch name, and the judge's owner decisions as one numbered list with a recommendation for each. If the verdict is not ready, say that first.
 
 Never merge, push or deploy. That is the user's choice after reading the result.
 

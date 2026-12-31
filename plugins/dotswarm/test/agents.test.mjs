@@ -75,6 +75,18 @@ test('the judge and the builder of the enhance skill have the same instructions 
   }
 });
 
+test('the final review judges quality, foresight, the vision and drift, not only whether it works', () => {
+  const judge = fs.readFileSync(path.join(agentsModule.templatesDir(), 'dotswarm-judge.md'), 'utf8');
+  const review = judge.split('REVIEWING THE IMPROVEMENTS')[1];
+  const skill = fs.readFileSync(new URL('../skills/enhance/SKILL.md', import.meta.url), 'utf8');
+  for (const question of [/is it correct/i, /is it good code/i, /does it look ahead/i, /does it serve the vision/i]) {
+    assert.match(review, question);
+    assert.match(skill, question);
+  }
+  assert.match(review, /Drift that these changes introduced is a must fix even when everything works/);
+  for (const text of [judge.split('REVIEWING THE IMPROVEMENTS')[0], review, skill]) assert.match(text, /shape of the code/i);
+});
+
 test('the designer, reviewer and writer share a team ledger on both hosts, and nothing else of the swarm', () => {
   const dir = agentsModule.templatesDir();
   const read = (file) => fs.readFileSync(path.join(dir, file), 'utf8').replace(/\r\n/g, '\n');
