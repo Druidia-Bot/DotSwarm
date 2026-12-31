@@ -122,6 +122,8 @@ test('stopping a queue cancels its running jobs in the same write, so none is le
   assert.deepEqual([jobCounts(queue.read().jobs), queue.read().driver], [{ pending: 0, running: 0, done: 0, failed: 0, cancelled: 3 }, null]);
   assert.equal(job(queue, 'j-001').lastError, 'the queue was stopped while this job was running');
   assert.equal(job(queue, 'j-003').lastError, 'the queue was stopped before this job started');
+  assert.deepEqual(queue.read().jobs.map((j) => j.seq), [1, 2, 3], 'each is reported once, like any other job that ended');
+  assert.ok(queue.read().jobs.every((j) => Date.parse(j.endedAt) > 0 && !j.lease));
 
   // A swarm that fails just as the queue closes has nothing left to give back, and what it spent is still recorded.
   assert.equal(queue.release('j-001', 'me', { error: 'runtime exited', delayMs: 5000, now: t0 }), null);

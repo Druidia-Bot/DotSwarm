@@ -410,7 +410,6 @@ export class QueueRunner extends EventEmitter {
     const halt = readHalt();
     const ended = data.jobs.filter((j) => j.seq).sort((a, b) => a.seq - b.seq);
     const fresh = sinceSeq === undefined ? ended.slice(-5) : ended.filter((j) => j.seq > (Number(sinceSeq) || 0));
-    const failed = data.jobs.filter((j) => j.state === 'failed').map((j) => j.id);
     const now = Date.now();
     const running = this.readOnly
       ? data.jobs.filter((j) => j.state === 'leased').map((j) => ({ job: j.id, swarmId: j.swarms.at(-1) ?? null, attempt: j.attempts }))
@@ -431,7 +430,6 @@ export class QueueRunner extends EventEmitter {
       finished: fresh.slice(0, FINISHED_ROWS).map(finishedRow),
       ...(fresh.length > FINISHED_ROWS ? { finishedOmitted: fresh.length - FINISHED_ROWS } : {}),
       latestSeq: fresh.length > FINISHED_ROWS ? fresh[FINISHED_ROWS - 1].seq : data.seq,
-      ...(failed.length ? { failedJobs: failed } : {}),
       unmerged: data.jobs.filter((j) => j.state === 'done' && j.result.patch && j.merged?.status !== 'applied').length,
       cost: this.#cost(data),
       ...(this.lastError ? { runnerError: this.lastError } : {}),

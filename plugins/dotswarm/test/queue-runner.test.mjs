@@ -179,7 +179,7 @@ test('a job whose swarm dies is put back and continued in its worktree; one that
   while (failing.status().state !== 'drained') await failing.waitForAttention(30_000, { sinceSeq: failing.status().latestSeq });
   const status = failing.status({ sinceSeq: 0 });
   assert.deepEqual(status.counts, { pending: 0, running: 0, done: 0, failed: 2, cancelled: 0 });
-  assert.deepEqual(status.failedJobs, ['j-001', 'j-002']);
+  assert.deepEqual(status.finished.filter((r) => r.state === 'failed').map((r) => r.job).sort(), ['j-001', 'j-002']);
   assert.deepEqual([status.finished[0].state, status.finished[0].attempts], ['failed', 2]);
   assert.match(status.finished[0].error, /boot failure/);
   assert.deepEqual(control.liveSlots(), []);
@@ -199,7 +199,7 @@ test('a Lead that stops without its report is sent back to finish, and a job ove
   assert.equal(tight.queue.read().settings.tokenBudget, 500);
   assert.equal(await tight.waitForAttention(30_000, { sinceSeq: 0 }), 'job-failed', 'a queue whose last job failed says so before it says drained');
   assert.equal(await tight.waitForAttention(30_000, { sinceSeq: tight.status().latestSeq }), 'drained');
-  assert.deepEqual(tight.status().failedJobs, ['j-001']);
+  assert.deepEqual(tight.status().finished.filter((r) => r.state === 'failed').map((r) => r.job), ['j-001']);
   const failed = job(tight, 'j-001');
   assert.deepEqual([failed.state, failed.attempts], ['failed', 1]);
   assert.match(failed.lastError, /token budget reached: 1,000 of 500 tokens/);
@@ -227,6 +227,7 @@ test('an empty balance pauses the queue instead of burning its jobs\' attempts',
   await new Promise((resolve) => setTimeout(resolve, 300));
   assert.equal(runner.running.size, 0, 'nothing starts while the hold is on');
   assert.equal((await runner.stop()).counts.cancelled, 3);
+  assert.deepEqual(runner.status({ sinceSeq: 0 }).finished.map((r) => [r.job, r.state]), [['j-001', 'cancelled'], ['j-002', 'cancelled'], ['j-003', 'cancelled']]);
 });
 
 test('a queue wait returns at once while a member of a running job is stopped on a question', async (t) => {
